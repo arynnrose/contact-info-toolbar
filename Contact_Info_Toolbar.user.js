@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.513
+// @version      9.6.514
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -731,7 +731,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.513";
+    const FRT7_BUILD_ID = "9.6.514";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -10499,6 +10499,42 @@ function findExplicitRemoteHybridHeaderCity(text) {
 // For CITY/STATE ONLY, inspect the literal txtResumeRaw first. If it contains an
 // explicit "City, ST" pair, trust that contact snippet before any iframe-derived text.
 // This does NOT change getResumeText(), Name, Email, Phone, or the general iframe fallback.
+// v514: Conservative typo recovery from an explicit street/contact header.
+function frt7HeaderCityTypoV514(header, parsed) {
+    if (!parsed?.city || !parsed?.state || !isSafeAutoCity(parsed)) return null;
+    const city = normalizeContactDisplayCase(parsed.city);
+    const state = String(parsed.state).toUpperCase();
+    if (!/^[A-Za-z]{5,}(?: [A-Za-z]+)*$/.test(city)) return null;
+    const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pair = new RegExp("\\b" + esc(city).replace(/\s+/g,"\\s+") + "\\s*,\\s*" + esc(state) + "\\b", "i");
+    const m = pair.exec(header);
+    if (!m) return null;
+    const before = header.slice(0,m.index);
+    // Require street-address evidence or a nearby contact phone/email.
+    if (!/\b\d{1,6}\s+(?:[A-Za-z0-9.'-]+\s+){1,8}(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|court|ct|way|pl|place|ter|terrace)\.?\s*$/i.test(before) &&
+        !/^\s*(?:\+?1[ .-]*)?(?:\(\d{3}\)|\d{3})[ .-]*\d{3}[ .-]*\d{4}\b/.test(header.slice(m.index+m[0].length))) return null;
+    const candidates = new Map();
+    const add = (c, st) => { if (c && String(st).toUpperCase() === state) candidates.set(normalizeLearnedCity(c), normalizeContactDisplayCase(c)); };
+    for (const row of usCityDbRows) if (isUsCityDatabasePair(row.city,row.state)) add(row.city,row.state);
+    for (const row of Object.values(usCityDbOverrides || {})) if (row && !row.disabled && isUsCityDatabasePair(row.city,row.state)) add(row.city,row.state);
+    if (learnedCitiesLoaded) for (const row of Object.values(learnedCitiesCache || {})) if (row && !row.deleted && row.trustedManualCity !== false) add(row.city,row.state);
+    const key = normalizeLearnedCity(city);
+    if (candidates.has(key)) return null;
+    const matches = [...candidates.entries()].filter(([k]) => isSingleTranspositionAway(key,k));
+    if (matches.length !== 1 || learnedCityCollidesWithApplicantLastName(matches[0][1])) return null;
+    console.info(`Toolbar CITY v514: corrected explicit header typo ${city}, ${state} -> ${matches[0][1]}, ${state}.`);
+    return {...parsed, city:matches[0][1], state, trusted:true, withState:true, explicitHeaderPair:true, literalRawContact:true};
+}
+
+function frt7HeaderStreetNumberV514(zip) {
+    if (!/^\d{5}$/.test(zip)) return false;
+    const raw = String(document.getElementById("txtResumeRaw")?.value || "").trim();
+    const stop = findTrueResumeSectionStop(raw);
+    const head = raw.slice(0,Math.min(900,stop >= 0 ? stop : 900));
+    if (getObviousRawHeaderZip()?.zip === zip) return false;
+    return new RegExp("\\b"+zip+"\\s+(?:[A-Za-z0-9.'-]+\\s+){1,8}(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|ct|court|way|pl|place|ter|terrace)\\b","i").test(head);
+}
+
 function findExplicitLocationInLiteralRawContact() {
     const raw = String(document.getElementById("txtResumeRaw")?.value || "").trim();
     if (!raw) return null;
@@ -10627,6 +10663,8 @@ function findExplicitLocationInLiteralRawContact() {
         : null;
     const exactTrustedPair = Boolean(learnedPairEntry) || isUsCityDatabasePair(parsedCity, parsedState);
     if (!exactTrustedPair) {
+        const corrected = frt7HeaderCityTypoV514(contactHeader, parsed);
+        if (corrected) return corrected;
         console.info(
             `Toolbar CITY v298: rejected literal txtResumeRaw City/State because it is not an exact trusted pair -> ${parsedCity}, ${parsedState}.`
         );
@@ -10906,7 +10944,8 @@ function fillCityOnlyFromResume(options = {}) {
                     : null;
                 const exactTrustedPair = Boolean(learnedPairEntry) || isUsCityDatabasePair(parsedCity, parsedState);
 
-                if (exactTrustedPair) {
+                const corrected = !exactTrustedPair ? frt7HeaderCityTypoV514(head, parsed) : null;
+                if (corrected) { loc = corrected; } else if (exactTrustedPair) {
                     loc = { ...parsed, city: parsedCity, state: parsedState, trusted: true, explicitHeaderPair: true };
                     console.info(`Toolbar AUTO CITY v299: trusted explicit HEADER pair fallback -> ${parsedCity}, ${parsedState}.`);
                 } else {
@@ -11064,7 +11103,7 @@ function fillCityOnlyFromResume(options = {}) {
                 commitVerifiedHeaderZipV173(explicitCityZip);
                 changed = true;
                 queueVerifiedHeaderCityZipEnforcerV172(loc, "trusted City/State sync");
-            } else if (cityActuallyChanged || stateActuallyChanged) {
+            } else if (cityActuallyChanged || stateActuallyChanged || frt7HeaderStreetNumberV514(String(zipInput.value || "").trim())) {
                 // v447: A punctuation-only city correction is NOT a move.
                 // If the existing ZIP is consistent with the trusted state,
                 // retain it rather than launching a lookup that can return
@@ -11250,6 +11289,7 @@ function frt7TrustedHeaderPairBypassesSourceProtection() {
         const text = String(getResumeText() || "");
         if (!text.trim()) return null;
         const loc =
+            findExplicitLocationInLiteralRawContact() ||
             findTrustedLearnedCityInHeader(text) ||
             findUsCityDatabaseInHeader(text) ||
             findUsCityZipInHeaderV171(text);
