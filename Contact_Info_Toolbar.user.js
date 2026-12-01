@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.514
+// @version      9.6.515
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -389,10 +389,37 @@ function frt7StripExactContactZipEmailPrefix(value) {
     return remainder;
 }
 
+// v515: Atomic ZIP + phone cleanup, including before Auto Phone settles.
+function frt7StripCombinedZipPhoneEmailPrefix(value) {
+    const original = String(value || '').trim();
+    const zip = String(document.getElementById('txtZipDataEntry')?.value || '').trim().match(/^(\d{5})(?:-\d{4})?$/)?.[1];
+    if (!zip || !original.startsWith(zip)) return original;
+    const match = original.slice(5).match(/^[-. ]*(?:\+?1[-. ]*)?([2-9]\d{2})[-. ]*([2-9]\d{2})[-. ]*(\d{4})([A-Za-z][A-Za-z0-9._%+\-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,24})$/i);
+    if (!match) return original;
+    const digits = match[1] + match[2] + match[3];
+    let phone = String((document.getElementById('txtPhoneDataEntry') || document.getElementById('txtPhone'))?.value || '').replace(/\D/g, '');
+    if (phone.length === 11 && phone.startsWith('1')) phone = phone.slice(1);
+    // Before phone correction, require explicit formatted phone evidence in the
+    // resume header, matching the saved seven-digit subscriber number.
+    if (digits !== phone) {
+        if (phone.length !== 10 || digits.slice(3) !== phone.slice(3)) return original;
+        const prefix = original.slice(5, original.length - match[4].length);
+        if (!/\d{3}[-. ]\d{3}[-. ]\d{4}$/.test(prefix)) return original;
+        let sources = [document.getElementById('txtResumeRaw')?.value || ''];
+        try {
+            const frame = document.querySelector('iframe[src*="displayresumetext.asp"]') || document.querySelector('#divResumeContainer iframe');
+            sources.push(frame?.contentDocument?.body?.innerText || '');
+        } catch (_) {}
+        if (!sources.some(source => String(source).slice(0,650).replace(/\s+/g,'').toLowerCase().includes(original.replace(/\s+/g,'').toLowerCase()))) return original;
+    }
+    console.info('Toolbar EMAIL v515: removed verified combined ZIP and phone prefix.');
+    return match[4];
+}
+
 function sanitizeEmail(email) {
     if (!email) return email;
 
-    let clean = frt7RemoveAppendedWebsite(String(email).trim());
+    let clean = frt7StripCombinedZipPhoneEmailPrefix(frt7RemoveAppendedWebsite(String(email).trim()));
 
     // v328: A leading hyphen can be captured from flattened resume punctuation.
     // Never allow leading hyphens in an email; preserve internal hyphens.
@@ -607,7 +634,7 @@ function frt7RemoveAppendedWebsite(email) {
         const input = document.getElementById("txtEmail");
         if (!input) return;
         const before = String(input.value || "");
-        const after = frt7StripFullContactPhoneEmailPrefix(before);
+        const after = frt7StripFullContactPhoneEmailPrefix(frt7StripCombinedZipPhoneEmailPrefix(before));
         if (after === before) return;
         busy = true;
         try {
@@ -632,7 +659,7 @@ function frt7RemoveAppendedWebsite(email) {
         const input = document.getElementById('txtEmail');
         if (!input) return;
         const before = String(input.value || '');
-        const after = frt7StripExactContactZipEmailPrefix(before);
+        const after = frt7StripExactContactZipEmailPrefix(frt7StripCombinedZipPhoneEmailPrefix(before));
         if (before === after) return;
         busy = true;
         try {
@@ -731,7 +758,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.514";
+    const FRT7_BUILD_ID = "9.6.515";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6030,6 +6057,8 @@ function fillNameFieldsWithLoadRetries() {
             console.info(`Toolbar EMAIL v503: allowed exact glued-tail cleanup: "${current}" -> "${proposed}".`);
             return false;
         }
+
+        if (frt7StripCombinedZipPhoneEmailPrefix(current).toLowerCase() === proposed && current !== proposed) return false;
 
         // Otherwise preserve the existing protected-destination rule.
         return isProtectedEmailDestination(proposed) && !isAzulmailEmail(current);
