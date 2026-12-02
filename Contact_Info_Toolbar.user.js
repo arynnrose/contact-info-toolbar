@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.515
+// @version      9.6.516
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -416,6 +416,37 @@ function frt7StripCombinedZipPhoneEmailPrefix(value) {
     return match[4];
 }
 
+// v516: Prove a four-digit (or seven-digit) phone tail is glued to an email
+// by locating the complete contact phone immediately before the email in the resume.
+function frt7StripProvenPhoneTailEmailPrefix(value) {
+    const original = String(value || '').trim();
+    let phone = String((document.getElementById('txtPhoneDataEntry') || document.getElementById('txtPhone'))?.value || '').replace(/\D/g, '');
+    if (phone.length === 11 && phone.startsWith('1')) phone = phone.slice(1);
+    if (!/^[2-9]\d{9}$/.test(phone)) return original;
+    const zip = String(document.getElementById('txtZipDataEntry')?.value || '').trim().match(/^(\d{5})(?:-\d{4})?$/)?.[1];
+    const sources = [document.getElementById('txtResumeRaw')?.value || ''];
+    try {
+        const frame = document.querySelector('iframe[src*="displayresumetext.asp"]') || document.querySelector('#divResumeContainer iframe');
+        sources.push(frame?.contentDocument?.body?.innerText || '');
+    } catch (_) {}
+    const sep = '[\\s()./\\-]*';
+    const full = phone.split('').join(sep);
+    const evidence = new RegExp('(?:^|[^0-9])(?:\\+?1' + sep + ')?' + full + '([A-Za-z][A-Za-z0-9._%+\\-]*@[A-Za-z0-9.-]+\\.[A-Za-z]{2,24})', 'gi');
+    for (const source of sources) {
+        for (const hit of String(source).slice(0, 900).matchAll(evidence)) {
+            const repaired = hit[1];
+            for (const tail of [phone, phone.slice(3), phone.slice(6)]) {
+                for (const prefix of [tail, ...(zip ? [zip + tail] : [])]) {
+                    if (original.toLowerCase() !== (prefix + repaired).toLowerCase()) continue;
+                    console.info(`Toolbar EMAIL v516: removed resume-proven phone fragment: "${original}" -> "${repaired}".`);
+                    return repaired;
+                }
+            }
+        }
+    }
+    return original;
+}
+
 function sanitizeEmail(email) {
     if (!email) return email;
 
@@ -552,7 +583,7 @@ function sanitizeEmail(email) {
 
     // Preserve Apple relay handling, then normalize casing.
     clean = clean.replace(/\.appleid\.com.*$/i, ".appleid.com");
-    return frt7StripExactContactZipEmailPrefix(frt7StripFullContactPhoneEmailPrefix(clean)).toLowerCase();
+    return frt7StripProvenPhoneTailEmailPrefix(frt7StripExactContactZipEmailPrefix(frt7StripFullContactPhoneEmailPrefix(clean))).toLowerCase();
 }
 
 // v413 UNIVERSAL EMAIL/WEBSITE SEPARATION (ALL SOURCES):
@@ -758,7 +789,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.515";
+    const FRT7_BUILD_ID = "9.6.516";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -5626,7 +5657,7 @@ function fillNameFieldsWithLoadRetries() {
         if (digits.length !== 10 || !isUsableTenDigitPhone(digits)) return original;
         const local = original.slice(0, at);
         // All possible phone tails (including 478-8360, 8360 and 915-478-8360).
-        for (let start = 0; start <= 6; start++) {
+        for (let start = 0; start <= 3; start += 3) {
             const tail = digits.slice(start);
             const pattern = new RegExp("^[\\s()./-]*" + tail.split("").join("[\\s()./-]*") + "[\\s()./-]*", "i");
             const hit = local.match(pattern);
@@ -5849,7 +5880,7 @@ function fillNameFieldsWithLoadRetries() {
             }
         }
 
-        return sanitizeEmail(frt7RemoveContactPhoneFromEmail(email));
+        return sanitizeEmail(frt7StripProvenPhoneTailEmailPrefix(frt7RemoveContactPhoneFromEmail(email)));
     }
 
     // v197.3: identify ONLY the specific bad-prefill shape where WallStJobs has
