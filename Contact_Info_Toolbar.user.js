@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.525
+// @version      9.6.526
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.525";
+    const FRT7_BUILD_ID = "9.6.526";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6519,12 +6519,12 @@ function fillNameFieldsWithLoadRetries() {
         const header = String(source || '').replace(/[\u00a0\u2007\u202f]/g, ' ').slice(0,650)
             .split(/\b(?:Summary|Objective|Work Experience|Work History|Professional Experience|Education|Skills|Work Authorization)\b/i)[0];
         const result = new Set();
-        const re = /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*)[ \t]([a-z0-9._%+\-]+)@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com(?=$|[^a-z0-9.\-])/gi;
+        const re = /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*)[ \t]+([a-z0-9._%+\-]+(?:[ \t]+[0-9]+){0,8})@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com(?=$|[^a-z0-9.\-])/gi;
         for (const m of header.matchAll(re)) {
-            const left = m[2].toLowerCase(), right = m[3].toLowerCase();
+            const left = m[2].toLowerCase(), right = m[3].toLowerCase().replace(/[ \t]+/g, '');
             if (!names.some(n => {
                 for (let i=1; i<n.length; i++) if (left.endsWith(n.slice(0,i)) && right.startsWith(n.slice(i))) return true;
-                return /^\d/.test(right) && /\d$/.test(left) && left.includes(n);
+                return /^\d{1,4}$/.test(right) && (left === n || (left.includes(n) && /\d$/.test(left)));
             })) continue;
             const candidate = left + right + '@' + m[4].toLowerCase() + '.com';
             if (!isObviousOcrEmailDomainIssue(candidate)) result.add(candidate);
@@ -6560,7 +6560,7 @@ function fillNameFieldsWithLoadRetries() {
                     const confirmed = [...found][0];
                     if (isManualContactLocked('email', emailInput) || shouldBlockProtectedEmailChange(actual, confirmed)) return false;
                     runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
-                    console.info(`Toolbar EMAIL v525: recovered NoEmail name-split address: "${confirmed}".`);
+                    console.info(`Toolbar EMAIL v526: recovered NoEmail name-split address: "${confirmed}".`);
                     return true;
                 }
             }
