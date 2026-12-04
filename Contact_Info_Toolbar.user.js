@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.519
+// @version      9.6.520
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.519";
+    const FRT7_BUILD_ID = "9.6.520";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -4006,7 +4006,7 @@ function findNameBeforeGenerationalSuffix(text) {
     // Capture 2-5 name-like words immediately followed by a recognized suffix.
     // Stop at the suffix; anything after it (city, phone, title, etc.) is irrelevant.
     const suffixMatch = head.match(
-        /(?:^|\s)((?:[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’\-]*\.?\s+){1,4})(JR\.?|SR\.?|II|III|IV|V)(?=\s|[,;|]|$)/i
+        /(?:^|\s)((?:[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’\-]*\.?\s+){0,3}[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’\-]*\.?)\s*,?\s+(JR\.?|SR\.?|II|III|IV|V)(?=\s|[,;|]|$)/i
     );
     if (!suffixMatch) return null;
 
@@ -4118,7 +4118,7 @@ function findSurnameBeforeSuffixForCurrentFirst(currentFirst, rawText = "") {
     const firstPattern = escapeRegexLiteral(firstDisplay).replace(/\\\s+/g, "\\\\s+");
     const word = "[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’\\-]*";
     const re = new RegExp(
-        `(?:^|[^A-Za-zÀ-ÖØ-öø-ÿ'’\\-])${firstPattern}\\s+((?:${word}\\.?\\s+){1,4})(JR\\.?|SR\\.?|II|III|IV|V)(?=\\s|[,;|]|$)`,
+        `(?:^|[^A-Za-zÀ-ÖØ-öø-ÿ'’\\-])${firstPattern}\\s+((?:${word}\\.?\\s+){0,3}${word}\\.?)\\s*,?\\s+(JR\\.?|SR\\.?|II|III|IV|V)(?=\\s|[,;|]|$)`,
         "i"
     );
 
