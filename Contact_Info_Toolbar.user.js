@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.520
+// @version      9.6.521
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.520";
+    const FRT7_BUILD_ID = "9.6.521";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6599,19 +6599,22 @@ function fillNameFieldsWithLoadRetries() {
             const candidates = new Set();
             for (const source of headerSources) {
                 let header = source.slice(0, 900).split(/\b(?:(?:PROFESSIONAL\s+)?SUMMARY|OBJECTIVE|WORK\s+EXPERIENCE|WORK\s+AUTHORIZATION|CORE\s+SKILLS|EDUCATION|QUALIFICATIONS)\b/i)[0].slice(0, 650);
-                // v513: Repair a single digit-to-digit PDF gap only when the
-                // local part already contains the applicant's full surname.
+                // v521: Repair a single digit-to-digit PDF gap only when the
+                // local part already contains the applicant's first name or surname.
                 // Normalize before collecting intact candidates so the trailing
                 // numeric fragment cannot be mistaken for a separate email.
                 if (frt7IsFbsplSource()) {
                     const surname = String(document.getElementById('txtLastNameDataEntry')?.value ||
                         document.getElementById('txtLastName')?.value || '').trim().toLowerCase();
+                    const firstName = String(document.getElementById('txtFirstNameDataEntry')?.value ||
+                        document.getElementById('txtFirstName')?.value || '').trim().toLowerCase();
+                    const verifiedNames = [firstName, surname].filter(name => /^[a-z]{4,}$/.test(name));
                     header = header.replace(/[\u00a0\u2007\u202f]/g, ' ').replace(
                         /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*\d)[ \t](\d[a-z0-9._%+\-]*@(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com)(?=$|[^a-z0-9.\-])/gi,
                         (whole, boundary, left, right) => {
-                            if (!/^[a-z]{4,}$/.test(surname) || !left.toLowerCase().includes(surname)) return whole;
+                            if (!verifiedNames.some(name => left.toLowerCase().includes(name))) return whole;
                             const repaired = (left + right).toLowerCase();
-                            console.info(`Toolbar EMAIL v513: recovered surname-matching numeric gap: "${repaired}".`);
+                            console.info(`Toolbar EMAIL v521: recovered surname-matching numeric gap: "${repaired}".`);
                             return boundary + repaired;
                         });
                 }
