@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.524
+// @version      9.6.525
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.524";
+    const FRT7_BUILD_ID = "9.6.525";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6514,6 +6514,23 @@ function fillNameFieldsWithLoadRetries() {
         }
         return [...result];
     }
+    // v525: NoEmail placeholders retain original name evidence even after Name Auto.
+    function frt7NoEmailGapCandidates(source, names) {
+        const header = String(source || '').replace(/[\u00a0\u2007\u202f]/g, ' ').slice(0,650)
+            .split(/\b(?:Summary|Objective|Work Experience|Work History|Professional Experience|Education|Skills|Work Authorization)\b/i)[0];
+        const result = new Set();
+        const re = /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*)[ \t]([a-z0-9._%+\-]+)@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com(?=$|[^a-z0-9.\-])/gi;
+        for (const m of header.matchAll(re)) {
+            const left = m[2].toLowerCase(), right = m[3].toLowerCase();
+            if (!names.some(n => {
+                for (let i=1; i<n.length; i++) if (left.endsWith(n.slice(0,i)) && right.startsWith(n.slice(i))) return true;
+                return /^\d/.test(right) && /\d$/.test(left) && left.includes(n);
+            })) continue;
+            const candidate = left + right + '@' + m[4].toLowerCase() + '.com';
+            if (!isObviousOcrEmailDomainIssue(candidate)) result.add(candidate);
+        }
+        return [...result];
+    }
     function fillEmailField() {
         const email = frt7RemoveContactPhoneFromEmail(frt7ResumeEmailForContact());
         const emailInput = document.querySelector("#txtEmail");
@@ -6522,11 +6539,32 @@ function fillNameFieldsWithLoadRetries() {
             return false;
         }
 
-        if (!email && !frt7IsFbsplSource()) {
+        if (!email && !frt7IsFbsplSource() && !/@noemail\.com$/i.test(String(emailInput.value || "").trim())) {
             console.warn("Toolbar: no email found.");
             return false;
         }
 
+        // v525: Repair placeholder-backed gaps before accepting a trailing fragment.
+        {
+            const actual = String(emailInput.value || '').trim();
+            if (/@noemail\.com$/i.test(actual)) {
+                const names = [...new Set([
+                    ...actual.split('@')[0].toLowerCase().split(/[^a-z]+/),
+                    String(window.__frt7_initial_loaded_last_name || '').toLowerCase(),
+                    ...['txtFirstNameDataEntry','txtFirstName','txtLastNameDataEntry','txtLastName'].map(id => String(document.getElementById(id)?.value || '').toLowerCase())
+                ].filter(n => /^[a-z]{4,}$/.test(n)))];
+                const sources = [document.getElementById('txtResumeRaw')?.value, getIframeResumeTextForRareFallback(), getResumeText()].filter(Boolean);
+                const found = new Set(sources.flatMap(source => frt7NoEmailGapCandidates(source, names)));
+                if (found.size > 1) return false;
+                if (found.size === 1) {
+                    const confirmed = [...found][0];
+                    if (isManualContactLocked('email', emailInput) || shouldBlockProtectedEmailChange(actual, confirmed)) return false;
+                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    console.info(`Toolbar EMAIL v525: recovered NoEmail name-split address: "${confirmed}".`);
+                    return true;
+                }
+            }
+        }
         // v524: Proxy-backed repair precedes all ordinary header extraction.
         {
             const actual = String(emailInput.value || '').trim();
