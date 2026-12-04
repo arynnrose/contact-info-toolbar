@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.518
+// @version      9.6.519
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.517";
+    const FRT7_BUILD_ID = "9.6.519";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -3523,11 +3523,19 @@ function findBoundedMultiTokenHeaderName(text) {
     }
 
     // Trusted learned City + saved State boundary.
+    // v519: A matching city boundary must contain its state followed by a
+    // word boundary. Test each state only once before normalizing city names.
+    const statePresence = new Map();
     for (const entry of Object.values(learnedForBoundary || {})) {
         if (entry?.deleted === true) continue;
-        const city = normalizeContactDisplayCase(String(entry?.city || "").trim());
         const state = String(entry?.state || "").trim().toUpperCase();
-        if (!city || !/^[A-Z]{2}$/.test(state)) continue;
+        if (!/^[A-Z]{2}$/.test(state)) continue;
+        if (!statePresence.has(state)) {
+            statePresence.set(state, new RegExp(state + "\\b", "i").test(head));
+        }
+        if (!statePresence.get(state)) continue;
+        const city = normalizeContactDisplayCase(String(entry?.city || "").trim());
+        if (!city) continue;
 
         const cityPattern = escapeRegex(city.replace(/^St\.?(?=\s)/i, "St")).replace(/^St(?=\\s\+)/i, "St\\.?").replace(/\s+/g, "\\s+");
         const re = new RegExp(
@@ -5557,10 +5565,6 @@ function scheduleRenderedNameRefinement() {
         const sameFirstForTruncation = foldTypography(currentFirst) === foldTypography(proposedFirst);
         // v448: A previously incorrect joined surname is not protected from
         // correction back to the independently verified rendered heading.
-        const verifiedHeadingForRestore = getExplicitResumeNameHeading();
-        const verifiedRestore = verifiedHeadingForRestore &&
-            foldTypography(verifiedHeadingForRestore.first) === foldTypography(proposedFirst) &&
-            foldTypography(verifiedHeadingForRestore.last) === foldTypography(proposedLast);
         if (
             sameFirstForTruncation &&
             // v456: Even an explicit Word/iframe heading can be a truncated
@@ -14435,6 +14439,8 @@ window.addEventListener('frt7:team-sync-data-updated',()=>{
 });
 
 function renderLearnedCitiesSettings() {
+        // v519: Opening Settings always refreshes this list from storage.
+        if (settingsPanel.style.display !== "block") return;
         const container = settingsPanel.querySelector("#frt7-learned-cities-list");
         if (!container) return;
 
@@ -15439,7 +15445,6 @@ settingsBtn.addEventListener("click", e => {
     settingsPanel.style.display = opening ? "block" : "none";
     if (opening) {
         refreshSettingsListsFromStorage(true);
-        renderLearnedCitiesSettings();
         renderCustomAreaCodesSettings();
         renderSafeFirstNamesSettings();
         renderRejectedAutoNamesSettings();
