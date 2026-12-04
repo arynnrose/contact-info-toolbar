@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.527
+// @version      9.6.528
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.527";
+    const FRT7_BUILD_ID = "9.6.528";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6512,7 +6512,7 @@ function fillNameFieldsWithLoadRetries() {
     }, 800);
 
     // v524: Reconstruct only a complete resume username that is an exact
-    // prefix of the original Azulmail username; never copy the proxy suffix.
+    // prefix of the original Azulmail username, ignoring dots for comparison only.
     function frt7ProxyGapCandidates(source, proxyLocal) {
         const header = String(source || '').slice(0, 900).split(/\b(?:Summary|Objective|Work Experience|Work History|Professional Experience|Education|Skills|Work Authorization)\b/i)[0].slice(0, 650);
         const result = new Set();
@@ -6521,7 +6521,7 @@ function fillNameFieldsWithLoadRetries() {
             const parts = m[2].toLowerCase().split(/\s+/);
             for (let i = 0; i < parts.length - 1; i++) {
                 const local = parts.slice(i).join('');
-                if (local.length < 6 || !/[a-z]/.test(local) || !proxyLocal.startsWith(local)) continue;
+                if (local.length < 6 || !/[a-z]/.test(local) || !proxyLocal.replace(/\./g, '').startsWith(local.replace(/\./g, '')) || /^\.|\.$|\.\./.test(local)) continue;
                 if (frt7GapHasContactDigits(parts.slice(i))) continue;
                 const candidate = local + '@' + m[3].toLowerCase() + '.' + m[4].toLowerCase();
                 if (!isObviousOcrEmailDomainIssue(candidate)) result.add(candidate);
@@ -6734,7 +6734,7 @@ function fillNameFieldsWithLoadRetries() {
                 const regex = /(^|[^A-Z0-9._%+\-@])([A-Z0-9._%+\-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.(?:com|net|org|edu|gov|mil|int|info|biz|io|us|me|co|app|dev|ai|ca|uk|co\.uk|org\.uk))(?=$|[^A-Z0-9.\-])/gi;
                 for (const match of header.matchAll(regex)) {
                     const value = sanitizeEmail(match[2]);
-                    if (/^[a-z0-9._%+\-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}$/i.test(value) &&
+                    if (!/^\./.test(value) && /^[a-z0-9._%+\-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}$/i.test(value) &&
                         !isObviousOcrEmailDomainIssue(value)) candidates.add(value.toLowerCase());
                 }
             }
