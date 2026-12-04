@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.517
+// @version      9.6.518
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -12,6 +12,7 @@
 // @connect      iwznzjgvlthyqsnxrbyo.supabase.co
 // @updateURL    https://raw.githubusercontent.com/arynnrose/contact-info-toolbar/main/Contact_Info_Toolbar.user.js
 // @downloadURL  https://raw.githubusercontent.com/arynnrose/contact-info-toolbar/main/Contact_Info_Toolbar.user.js
+// @noframes
 // @run-at       document-idle
 // ==/UserScript==
 
