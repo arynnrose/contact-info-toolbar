@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.516
+// @version      9.6.517
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -789,7 +789,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.516";
+    const FRT7_BUILD_ID = "9.6.517";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -14426,7 +14426,7 @@ function refreshSettingsListsFromStorage(force=false) {
         } catch(error) { console.warn('Live area-code settings refresh failed:',error); }
     }
 }
-setInterval(()=>refreshSettingsListsFromStorage(),600);
+setInterval(()=>{ if (settingsPanel.style.display === "block") refreshSettingsListsFromStorage(); },600);
 // v396: Settings owns these caches and refresh functions; Team Sync only signals.
 window.addEventListener('frt7:team-sync-data-updated',()=>{
     try { refreshSettingsListsFromStorage(true); }
@@ -15437,6 +15437,7 @@ settingsBtn.addEventListener("click", e => {
     const opening = settingsPanel.style.display === "none";
     settingsPanel.style.display = opening ? "block" : "none";
     if (opening) {
+        refreshSettingsListsFromStorage(true);
         renderLearnedCitiesSettings();
         renderCustomAreaCodesSettings();
         renderSafeFirstNamesSettings();
