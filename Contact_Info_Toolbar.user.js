@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.526
+// @version      9.6.527
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.526";
+    const FRT7_BUILD_ID = "9.6.527";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6134,6 +6134,17 @@ function fillNameFieldsWithLoadRetries() {
     // any whitespace. The FBSPL template places the email after a phone/ZIP
     // field separated by a vertical bar. This prevents unrelated header words
     // (e.g. "Profile") from becoming part of a valid email.
+    // v527: Only confirmed contact digits can veto a whitespace join.
+    function frt7GapHasContactDigits(parts) {
+        const phone = String(document.getElementById('txtPhoneDataEntry')?.value || document.getElementById('txtPhone')?.value || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+        const zip = String(document.getElementById('txtZipDataEntry')?.value || '').trim();
+        const confirmed = [phone.length === 10 ? phone : '', /^\d{5}(?:-\d{4})?$/.test(zip) && zip !== '00100' ? zip.replace(/\D/g, '') : ''].filter(Boolean);
+        return parts.length > 1 && parts.some(part => {
+            if (!/^\d[\d().+-]*$/.test(part)) return false;
+            const digits = part.replace(/\D/g, '');
+            return digits && confirmed.some(value => value.includes(digits) || (value === phone && digits === '1' + phone));
+        });
+    }
     function frt7FbsplHeaderEmail() {
         const raw = String(getResumeText() || getIframeResumeTextForRareFallback() || "")
             .slice(0, 1200).replace(/[\u00a0\u2007\u202f]/g, " ");
@@ -6156,7 +6167,7 @@ function fillNameFieldsWithLoadRetries() {
                 const at = chunk.indexOf('@', hit.index);
                 const before = chunk.slice(0, at);
                 const local = before.match(/^\s*([A-Z0-9._%+-]+(?: [A-Z0-9._%+-]+)?)$/i);
-                if (!local) continue;
+                if (!local || frt7GapHasContactDigits(local[1].trim().split(/\s+/))) continue;
                 // Exactly one whitespace gap inside the isolated header field
                 // may be a PDF conversion artifact. A separate word before an
                 // already intact email is not proof; only join if the fragment
@@ -6222,6 +6233,7 @@ function fillNameFieldsWithLoadRetries() {
         for (const match of header.matchAll(re)) {
             const left = match[2].toLowerCase();
             const right = match[3].toLowerCase();
+            if (frt7GapHasContactDigits([left, right])) continue;
             // Prefix must include the full first name and at least two letters
             // from a surname; this excludes 'Yale C-JServices' and 'Profile jvelas2'.
             if (!left.startsWith(first) || left.length < first.length + 2) continue;
@@ -6253,6 +6265,7 @@ function fillNameFieldsWithLoadRetries() {
         for (const hit of header.matchAll(re)) {
             const left = hit[2].toLowerCase();
             const right = hit[3].toLowerCase();
+            if (frt7GapHasContactDigits([left, right])) continue;
             // The gap must be WITHIN the name, not after a whole name.
             if (!names.some(name => left.length < name.length && name.startsWith(left) && right.startsWith(name.slice(left.length)))) continue;
             const candidate = sanitizeEmail(hit[2] + hit[3] + '@' + hit[4]);
@@ -6303,7 +6316,7 @@ function fillNameFieldsWithLoadRetries() {
         const pattern = /(^|[^A-Z0-9._%+\-@])([A-Z0-9._%+\-]{2,}) ([A-Z0-9._%+\-]+)@([A-Z0-9.-]+\.(?:com|net|org|edu|gov))(?=$|[^A-Z0-9.-])/gi;
         for (const hit of header.matchAll(pattern)) {
             const left = hit[2].toLowerCase();
-            if (nameWords.has(left) || /^\d{5}(?:-\d{4})?$/.test(left)) continue;
+            if (nameWords.has(left) || frt7GapHasContactDigits([hit[2], hit[3]])) continue;
             const candidate = sanitizeEmail(hit[2] + hit[3] + '@' + hit[4]);
             if (candidate === existing) return existing;
         }
@@ -6336,6 +6349,8 @@ function fillNameFieldsWithLoadRetries() {
             // Do not absorb a preceding standalone phone or unrelated word.
             const localMatch = left.match(/([A-Z0-9._%+-]+(?:\s+[A-Z0-9._%+-]+)?)$/i);
             if (!localMatch) continue;
+            const gapParts = localMatch[1].split(/\s+/);
+            if (frt7GapHasContactDigits(gapParts)) continue;
             let local = localMatch[1].replace(/\s+/g, '');
             // v410: A ZIP in a flattened contact header is not part of the email.
             // Require the exact ZIP in the contact field AND an explicit whitespace
@@ -6390,7 +6405,7 @@ function fillNameFieldsWithLoadRetries() {
             const phonePrefix = local.match(/^(\(?[2-9]\d{2}\)?[-.]?[2-9]\d{2}[-.]?\d{4})([A-Z][A-Z0-9._%+-]*)$/i);
             if (phonePrefix) {
                 const digits = phonePrefix[1].replace(/\D/g, '');
-                if (isUsableTenDigitPhone(digits)) local = phonePrefix[2];
+                if (frt7GapHasContactDigits([phonePrefix[1], phonePrefix[2]])) local = phonePrefix[2];
             }
             // If the phone was separated by whitespace, localMatch can include
             // both tokens. Strip the full leading phone, never partial digits.
@@ -6507,7 +6522,7 @@ function fillNameFieldsWithLoadRetries() {
             for (let i = 0; i < parts.length - 1; i++) {
                 const local = parts.slice(i).join('');
                 if (local.length < 6 || !/[a-z]/.test(local) || !proxyLocal.startsWith(local)) continue;
-                if (/^\d{5,}$/.test(parts[i]) || parts.slice(i).some(p => /^\d{10,}$/.test(p))) continue;
+                if (frt7GapHasContactDigits(parts.slice(i))) continue;
                 const candidate = local + '@' + m[3].toLowerCase() + '.' + m[4].toLowerCase();
                 if (!isObviousOcrEmailDomainIssue(candidate)) result.add(candidate);
             }
@@ -6522,9 +6537,10 @@ function fillNameFieldsWithLoadRetries() {
         const re = /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*)[ \t]+([a-z0-9._%+\-]+(?:[ \t]+[0-9]+){0,8})@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com(?=$|[^a-z0-9.\-])/gi;
         for (const m of header.matchAll(re)) {
             const left = m[2].toLowerCase(), right = m[3].toLowerCase().replace(/[ \t]+/g, '');
+            if (frt7GapHasContactDigits([m[2], ...m[3].split(/[ \t]+/)])) continue;
             if (!names.some(n => {
                 for (let i=1; i<n.length; i++) if (left.endsWith(n.slice(0,i)) && right.startsWith(n.slice(i))) return true;
-                return /^\d{1,4}$/.test(right) && (left === n || (left.includes(n) && /\d$/.test(left)));
+                return /^\d+$/.test(right) && (left === n || (left.includes(n) && /\d$/.test(left)));
             })) continue;
             const candidate = left + right + '@' + m[4].toLowerCase() + '.com';
             if (!isObviousOcrEmailDomainIssue(candidate)) result.add(candidate);
@@ -6607,6 +6623,7 @@ function fillNameFieldsWithLoadRetries() {
                     const re = /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*)[ \t]([a-z0-9._%+\-]+)@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com(?=$|[^a-z0-9.\-])/gi;
                     for (const m of header.matchAll(re)) {
                         const left = m[2].toLowerCase(), right = m[3].toLowerCase();
+                        if (frt7GapHasContactDigits([left, right])) continue;
                         const joined = left + right;
                         // Boundary must lie strictly INSIDE a verified name component.
                         // A separate full name or city word can never qualify.
@@ -6687,6 +6704,7 @@ function fillNameFieldsWithLoadRetries() {
                             const previous = text.slice(0, offset).split('|').pop().trim();
                             const phone = /^(?:\+?1[ \t.-]*)?\(?\d{3}\)?[ \t.-]*\d{3}[ \t.-]*\d{4}$/.test(previous);
                             if (/^(?:email|e-mail|mail|contact|phone|profile)$/i.test(left)) return whole;
+                            if (frt7GapHasContactDigits([left, right.split('@')[0]])) return whole;
                             if (!(proxyLocal.startsWith(local) || (!proxyLocal && phone))) return whole;
                             if (isObviousOcrEmailDomainIssue(joined)) return whole;
                             console.info(`Toolbar EMAIL v523: recovered isolated header email gap: "${joined}".`);
@@ -6706,6 +6724,7 @@ function fillNameFieldsWithLoadRetries() {
                     header = header.replace(/[\u00a0\u2007\u202f]/g, ' ').replace(
                         /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*\d)[ \t](\d[a-z0-9._%+\-]*@(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com)(?=$|[^a-z0-9.\-])/gi,
                         (whole, boundary, left, right) => {
+                            if (frt7GapHasContactDigits([left, right.split('@')[0]])) return whole;
                             if (!verifiedNames.some(name => left.toLowerCase().includes(name))) return whole;
                             const repaired = (left + right).toLowerCase();
                             console.info(`Toolbar EMAIL v521: recovered surname-matching numeric gap: "${repaired}".`);
@@ -6756,6 +6775,7 @@ function fillNameFieldsWithLoadRetries() {
                     const re = /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*)[ \t]+([a-z0-9._%+\-]+)@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com(?=$|[^a-z0-9.\-])/gi;
                     for (const m of header.matchAll(re)) {
                         const left = m[2].toLowerCase(), right = m[3].toLowerCase();
+                        if (frt7GapHasContactDigits([left, right])) continue;
                         const joined = left + right;
                         // Require a complete first-name occurrence split ACROSS
                         // the gap, plus surname already present (no duplication).
