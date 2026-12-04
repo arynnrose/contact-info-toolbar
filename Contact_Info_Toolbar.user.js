@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.522
+// @version      9.6.524
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.522";
+    const FRT7_BUILD_ID = "9.6.524";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6496,6 +6496,24 @@ function fillNameFieldsWithLoadRetries() {
         frt7FbsplWatchStatus();
     }, 800);
 
+    // v524: Reconstruct only a complete resume username that is an exact
+    // prefix of the original Azulmail username; never copy the proxy suffix.
+    function frt7ProxyGapCandidates(source, proxyLocal) {
+        const header = String(source || '').slice(0, 900).split(/\b(?:Summary|Objective|Work Experience|Work History|Professional Experience|Education|Skills|Work Authorization)\b/i)[0].slice(0, 650);
+        const result = new Set();
+        const re = /(^|[^a-z0-9._%+\-@])([a-z0-9._%+\-]+(?:\s+[a-z0-9._%+\-]+){1,12})\s*@\s*([a-z]+)\s*\.\s*(com|net|org)(?=$|[^a-z0-9.\-])/gi;
+        for (const m of header.matchAll(re)) {
+            const parts = m[2].toLowerCase().split(/\s+/);
+            for (let i = 0; i < parts.length - 1; i++) {
+                const local = parts.slice(i).join('');
+                if (local.length < 6 || !/[a-z]/.test(local) || !proxyLocal.startsWith(local)) continue;
+                if (/^\d{5,}$/.test(parts[i]) || parts.slice(i).some(p => /^\d{10,}$/.test(p))) continue;
+                const candidate = local + '@' + m[3].toLowerCase() + '.' + m[4].toLowerCase();
+                if (!isObviousOcrEmailDomainIssue(candidate)) result.add(candidate);
+            }
+        }
+        return [...result];
+    }
     function fillEmailField() {
         const email = frt7RemoveContactPhoneFromEmail(frt7ResumeEmailForContact());
         const emailInput = document.querySelector("#txtEmail");
@@ -6509,6 +6527,24 @@ function fillNameFieldsWithLoadRetries() {
             return false;
         }
 
+        // v524: Proxy-backed repair precedes all ordinary header extraction.
+        {
+            const actual = String(emailInput.value || '').trim();
+            if (isAzulmailEmail(actual) && frt7IsFbsplSource()) {
+                const proxy = actual.toLowerCase().split('@')[0];
+                const sources = [document.getElementById('txtResumeRaw')?.value, getIframeResumeTextForRareFallback(), getResumeText()].filter(Boolean);
+                const found = new Set(sources.flatMap(source => frt7ProxyGapCandidates(source, proxy)));
+                if (found.size > 1) return false;
+                if (found.size === 1) {
+                    const confirmed = [...found][0];
+                    if (isManualContactLocked('email', emailInput) || shouldBlockProtectedEmailChange(actual, confirmed)) return false;
+                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    frt7FbsplEmailStatus();
+                    console.info(`Toolbar EMAIL v524: recovered proxy-matching whitespace email: "${confirmed}".`);
+                    return true;
+                }
+            }
+        }
         // v411: whitespace-gap candidate reconstruction is strictly limited to
         // FBSPL, Indeed Posting Responses and Indeed TTT; other sources use
         // ordinary email extraction without joining neighboring tokens.
@@ -6599,6 +6635,26 @@ function fillNameFieldsWithLoadRetries() {
             const candidates = new Set();
             for (const source of headerSources) {
                 let header = source.slice(0, 900).split(/\b(?:(?:PROFESSIONAL\s+)?SUMMARY|OBJECTIVE|WORK\s+EXPERIENCE|WORK\s+AUTHORIZATION|CORE\s+SKILLS|EDUCATION|QUALIFICATIONS)\b/i)[0].slice(0, 650);
+                // v523: Restore isolated pipe-delimited PDF email repair BEFORE
+                // v504 can accept only the trailing fragment. Require a complete
+                // contact field and either proxy-prefix evidence or a phone field.
+                if (frt7IsFbsplSource()) {
+                    const original = String(emailInput.value || '').trim().toLowerCase();
+                    const proxyLocal = isAzulmailEmail(original) ? original.split('@')[0] : '';
+                    header = header.replace(/[\u00a0\u2007\u202f]/g, ' ').replace(
+                        /\|([ \t]*)([a-z][a-z0-9._%+\-]*)[ \t]([a-z0-9._%+\-]+@(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com)(?=[ \t]*(?:\||$)|[ \t]{2,})/gi,
+                        (whole, padding, left, right, offset, text) => {
+                            const joined = (left + right).toLowerCase();
+                            const local = joined.split('@')[0];
+                            const previous = text.slice(0, offset).split('|').pop().trim();
+                            const phone = /^(?:\+?1[ \t.-]*)?\(?\d{3}\)?[ \t.-]*\d{3}[ \t.-]*\d{4}$/.test(previous);
+                            if (/^(?:email|e-mail|mail|contact|phone|profile)$/i.test(left)) return whole;
+                            if (!(proxyLocal.startsWith(local) || (!proxyLocal && phone))) return whole;
+                            if (isObviousOcrEmailDomainIssue(joined)) return whole;
+                            console.info(`Toolbar EMAIL v523: recovered isolated header email gap: "${joined}".`);
+                            return '|' + padding + joined;
+                        });
+                }
                 // v521: Repair a single digit-to-digit PDF gap only when the
                 // local part already contains the applicant's first name or surname.
                 // Normalize before collecting intact candidates so the trailing
