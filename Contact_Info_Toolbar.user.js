@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.521
+// @version      9.6.522
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -790,7 +790,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.521";
+    const FRT7_BUILD_ID = "9.6.522";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -9518,7 +9518,36 @@ function findMilitaryInstallationInHeader(text) {
 //   "Bloomfield Ct Hagerstown, MD" must NOT become Bloomfield, CT.
 // v318: Very narrowly recognize OCR-spaced NORTH BRUNSWICK, NJ 08902
 // in the true contact header. Never infer a location from job descriptions.
+// v522: Repair fragmented contact-header city/state/ZIP only for the existing
+// trusted city pair, with matching ZIP state and corroborating contact email.
+function frt7SpacedLearnedContactHeaderV522(text) {
+    const city = String(document.getElementById("txtCityDataEntry")?.value || "").trim();
+    const state = String(document.getElementById("txtStateDataEntry")?.value || "").trim().toUpperCase();
+    const email = String(document.getElementById("txtEmail")?.value || "").trim().toLowerCase();
+    if (!city || !/^[A-Z]{2}$/.test(state) || !email.includes("@")) return null;
+    const entry = learnedCitiesCache?.[learnedCityStateKey(city, state)];
+    if (!(entry && !entry.deleted && entry.trustedManualCity !== false) && !isUsCityDatabasePair(city, state)) return null;
+    const raw = String(text || "").trim().slice(0, 450);
+    const stop = findTrueResumeSectionStop(raw);
+    const head = stop >= 0 ? raw.slice(0, stop) : raw;
+    const esc = c => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const spaced = v => [...v.replace(/\s/g, "")].map(esc).join("[ \\t]*");
+    const re = new RegExp("\\b(" + spaced(city) + ")\\s*,\\s*(" + spaced(state) + ")\\s+(\\d(?:[ \\t]*\\d){4})(?!\\d|[-])", "ig");
+    let m;
+    while ((m = re.exec(head))) {
+        const zip = m[3].replace(/\s/g, "");
+        if (frt7StateFromZipV171(zip) !== state) continue;
+        if (!/\s/.test(m[2]) && !/\s/.test(m[3])) continue;
+        const tail = head.slice(re.lastIndex, re.lastIndex + 180).replace(/\s/g, "").toLowerCase();
+        if (!tail.includes(email)) continue;
+        return {city: entry?.city || city, state, zip, index:m.index, trusted:true, withState:true, explicitHeaderPair:true, ocrHeader:true, contactZipV490:true};
+    }
+    return null;
+}
+
 function frt7OcrNorthBrunswickHeader(text) {
+    const spacedContact = frt7SpacedLearnedContactHeaderV522(text);
+    if (spacedContact) return spacedContact;
     const raw = String(text || '').slice(0, 1800);
     const stop = findTrueResumeSectionStop(raw);
     const head = (stop >= 0 ? raw.slice(0, stop) : raw.slice(0, 450)).slice(0, 450);
@@ -11493,7 +11522,7 @@ function frt7VerifiedAreaContactHeaderV489() {
 
 // v452: hand the verified header result to the actual Auto writer, not just the lock.
 function frt7ApplyVerifiedHeaderZipCorrection(allowCity, allowState) {
-    const loc = frt7VerifiedContactZipHeaderV490() || frt7WordCodeContactAddress() || frt7VerifiedAreaContactHeaderV489() || frt7ExplicitHeaderZipCorrection();
+    const loc = frt7SpacedLearnedContactHeaderV522(document.getElementById("txtResumeRaw")?.value) || frt7VerifiedContactZipHeaderV490() || frt7WordCodeContactAddress() || frt7VerifiedAreaContactHeaderV489() || frt7ExplicitHeaderZipCorrection();
     if (!loc) return false;
     const sourceOK = frt7IsCareerBuilderSource() || frt7IsResumeLibrarySource();
     const cityEl = document.getElementById("txtCityDataEntry");
@@ -11975,8 +12004,8 @@ function getObviousRawHeaderZip(expectedState = "") {
     const raw = String(ta?.value || "");
     if (!raw.trim()) return null;
     const ocrAddress = frt7OcrNorthBrunswickHeader(raw);
-    if (ocrAddress && (!expectedState || String(expectedState).toUpperCase() === 'NJ')) {
-        return {state:'NJ', zip:'08902', index:ocrAddress.index};
+    if (ocrAddress && (!expectedState || String(expectedState).toUpperCase() === ocrAddress.state)) {
+        return {state:ocrAddress.state, zip:ocrAddress.zip, index:ocrAddress.index};
     }
 
     const expected = String(expectedState || "").trim().toUpperCase();
