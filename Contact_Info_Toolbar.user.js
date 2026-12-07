@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.530
+// @version      9.6.531
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.530";
+    const FRT7_BUILD_ID = "9.6.531";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -10832,7 +10832,7 @@ function findExplicitLocationInLiteralRawContact() {
                         e && e.deleted !== true && e.trustedManualCity !== false &&
                         learnedCityStateKey(e.city, e.state) === learnedCityStateKey(v482City, v482State))))) break;
                 console.info(`Toolbar CITY v482: protected existing header address despite apostrophe variation -> ${v482City}, ${v482State} ${v482Zip}.`);
-                return {city:v482City, state:v482State, zip:v482Zip, trusted:true, withState:true, literalRawContact:true, explicitHeaderPair:true};
+                return {city:v482City, state:v482State, zip:frt7HeaderZipContradictsStateV531(v482Zip,v482State) ? "" : v482Zip, trusted:true, withState:true, literalRawContact:true, explicitHeaderPair:true};
             }
         }
     }
@@ -10854,7 +10854,7 @@ function findExplicitLocationInLiteralRawContact() {
         const exactAddress = new RegExp("(^|[^A-Za-z])(" + cityPattern + ")\\s*,?\\s*(" + statePattern + ")\\.?\\s+(" + zipPattern + ")(?!\\d)", "i");
         if (exactAddress.test(trueContactHeader) && !learnedCityCollidesWithApplicantLastName(currentCity)) {
             console.info(`Toolbar CITY v436: preserved exact contact header City/State/ZIP -> ${currentCity}, ${currentState} ${currentZip}.`);
-            return { city: normalizeContactDisplayCase(currentCity), state: currentState, zip: currentZip, trusted: true, withState: true, literalRawContact: true, explicitHeaderPair: true };
+            return { city: normalizeContactDisplayCase(currentCity), state: currentState, zip: frt7HeaderZipContradictsStateV531(currentZip,currentState) ? "" : currentZip, trusted: true, withState: true, literalRawContact: true, explicitHeaderPair: true };
         }
     }
 
@@ -11695,7 +11695,7 @@ function frt7VerifiedAreaContactHeaderV489() {
 // v452: hand the verified header result to the actual Auto writer, not just the lock.
 function frt7ApplyVerifiedHeaderZipCorrection(allowCity, allowState) {
     const loc = frt7SpacedLearnedContactHeaderV522(document.getElementById("txtResumeRaw")?.value) || frt7VerifiedContactZipHeaderV490() || frt7WordCodeContactAddress() || frt7VerifiedAreaContactHeaderV489() || frt7ExplicitHeaderZipCorrection();
-    if (!loc) return false;
+    if (!loc || frt7HeaderZipContradictsStateV531(loc.zip, loc.state)) return false;
     const sourceOK = frt7IsCareerBuilderSource() || frt7IsResumeLibrarySource();
     const cityEl = document.getElementById("txtCityDataEntry");
     const stateEl = document.getElementById("txtStateDataEntry");
@@ -12171,6 +12171,12 @@ let frt7RawHeaderZipCacheRaw = null;
 let frt7RawHeaderZipCacheByState = new Map();
 let frt7RawHeaderZipStateTokens = null;
 
+// v531: A literal resume ZIP is not authoritative when its known state disagrees.
+function frt7HeaderZipContradictsStateV531(zip, state) {
+    const mapped = frt7StateFromZipV171(String(zip || "").slice(0, 5));
+    return Boolean(mapped && /^[A-Z]{2}$/.test(String(state || "")) && mapped !== state);
+}
+
 function getObviousRawHeaderZip(expectedState = "") {
     const ta = document.getElementById("txtResumeRaw");
     const raw = String(ta?.value || "");
@@ -12229,6 +12235,7 @@ function getObviousRawHeaderZip(expectedState = "") {
 
         let m;
         while ((m = re.exec(header))) {
+            if (frt7HeaderZipContradictsStateV531(m[1], item.state)) continue;
             if (!best || m.index < best.index) {
                 best = { state: item.state, zip: m[1], index: m.index };
             }
@@ -12240,7 +12247,7 @@ function getObviousRawHeaderZip(expectedState = "") {
 }
 
 function writeHeaderZipDirect(found, reason = "auto") {
-    if (!found?.zip) return false;
+    if (!found?.zip || frt7HeaderZipContradictsStateV531(found.zip, found.state)) return false;
 
     const zipInput = document.getElementById("txtZipDataEntry");
     if (!zipInput) return false;
@@ -12311,8 +12318,7 @@ function applyObviousHeaderZipFromResume(expectedState = "", reason = "auto") {
     const found = getObviousRawHeaderZip(expectedState);
     if (!found?.zip) return "";
 
-    writeHeaderZipDirect(found, reason);
-    return found.zip;
+    return writeHeaderZipDirect(found, reason) ? found.zip : "";
 }
 
 function queueRawHeaderZipEnforcer(reason = "resume load") {
@@ -12600,7 +12606,41 @@ function runSavedCityZipLookupOnUnresolvedZip() {
     return true;
 }
 
+// v531: preserve a literal, trusted city/state pair even if the resume repeats
+// the wrong ZIP. Use the normal site lookup, never Area for this case.
+let frt7WrongZipRequestV531 = null;
+function frt7RepairConfirmedPairWrongZipV531() {
+    const cityEl = document.getElementById("txtCityDataEntry");
+    const stateEl = document.getElementById("txtStateDataEntry");
+    const zipEl = document.getElementById("txtZipDataEntry");
+    const lookup = document.getElementById("txtZipLookupEntry");
+    if (!cityEl || !stateEl || !zipEl || !lookup || frt7HumanTouchedLocation() ||
+        isManualContactLocked("city", cityEl) || isManualContactLocked("state", stateEl) ||
+        isManualContactLocked("zip", zipEl)) return false;
+    const city = String(cityEl.value || "").trim();
+    const state = String(stateEl.value || "").trim().toUpperCase();
+    const zip = String(zipEl.value || "").trim();
+    if (!city || !/^[A-Z]{2}$/.test(state)) return false;
+    const key = getApplicantLifecycleKey() + "|" + normalizeLocationText(city) + "|" + state;
+    if (frt7WrongZipRequestV531?.key === key && Date.now() - frt7WrongZipRequestV531.at < 2500) return true;
+    if (!zip || (getWebsiteZipStatus() !== "mismatch" && !frt7HeaderZipContradictsStateV531(zip, state))) return false;
+    if (!frt7CurrentPairIsExplicitInTrueHeaderV193(city, state) ||
+        !(isUsCityDatabasePair(city, state) || isCurrentCityStateSavedLearnedPair(city, state))) return false;
+    frt7WrongZipRequestV531 = {key, at: Date.now()};
+    zipEl.value = "";
+    triggerEvents(zipEl);
+    lookup.value = `${city}, ${state}`;
+    fireZipLookupEnter(lookup);
+    console.info(`Toolbar AUTO ZIP v531: confirmed ${city}, ${state}; rejected mismatched ZIP ${zip}; requested ZIP lookup.`);
+    setTimeout(() => {
+        if (getApplicantLifecycleKey() + "|" + normalizeLocationText(String(document.getElementById("txtCityDataEntry")?.value || "").trim()) + "|" + String(document.getElementById("txtStateDataEntry")?.value || "").trim().toUpperCase() !== key) return;
+        console.info(`Toolbar AUTO ZIP v531: lookup verification status=${getWebsiteZipStatus()}, ZIP=${document.getElementById("txtZipDataEntry")?.value || "(blank)"}.`);
+    }, 1500);
+    return true;
+}
+
 function runAutoZipLookupFromExistingCityStateOnMismatch() {
+    if (frt7RepairConfirmedPairWrongZipV531()) return true;
     const cityInput = document.getElementById("txtCityDataEntry");
     const stateInput = document.getElementById("txtStateDataEntry");
     const zipInput = document.getElementById("txtZipDataEntry");
@@ -12758,6 +12798,8 @@ function queueReliableAutoZipLookup(reason = "resume load") {
             }
             return;
         }
+
+        if (frt7RepairConfirmedPairWrongZipV531()) return;
 
         // v280: do not let the delayed ZIP watcher disturb an error-free
         // Career Builder location that was already complete when loaded.
@@ -13454,6 +13496,7 @@ function fillAutoCityStateFromResume(fields = {}) {
     const wantsState = Boolean(fields.state);
     const wantsZipLookup = Boolean(fields.zipLookup);
     if (!wantsCity && !wantsState && !wantsZipLookup) return false;
+    if (wantsZipLookup && frt7RepairConfirmedPairWrongZipV531()) return true;
     if (frt7ApplyVerifiedHeaderZipCorrection(wantsCity, wantsState)) return true;
 
     // v313 EMPTY-RAW IFRAME CONTACT HEADER: exceptionally, WallStJobs leaves
@@ -13620,7 +13663,7 @@ function fillAutoCityStateFromResume(fields = {}) {
         // v142: A positively matched military installation is also authoritative.
         // The site's current city may be only a fragment of the base name (Andrews),
         // so requiring exact city equality would prevent the correction we need.
-        allowMismatchCorrection = (sameCity && !sameState) || Boolean(loc.militaryInstallation);
+        allowMismatchCorrection = sameCity || Boolean(loc.militaryInstallation);
         if (!allowMismatchCorrection) {
             console.warn("Toolbar AUTO LOCATION: Website mismatch exists, but current city does not exactly match the confirmed resume city; preserving location.", {
                 currentCity, currentState, confirmedCity: loc.city, confirmedState: loc.state
