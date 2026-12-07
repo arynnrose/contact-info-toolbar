@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.528
+// @version      9.6.529
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -448,10 +448,53 @@ function frt7StripProvenPhoneTailEmailPrefix(value) {
     return original;
 }
 
+// v529: Shared contact-boundary protection. Never strip matching letters/digits
+// from the interior of a legitimate username. Require contact-boundary evidence.
+function frt7ContactEmailBoundary(value, existing = '') {
+    const original = String(value || '').trim();
+    const lower = original.toLowerCase();
+    const field = (...ids) => ids.map(id => String(document.getElementById(id)?.value || '').trim()).find(Boolean) || '';
+    const city = field('txtCityDataEntry','txtCity');
+    const state = field('txtStateDataEntry','txtState');
+    const zip = field('txtZipDataEntry','txtZip').match(/^(\d{5})(?:-\d{4})?$/)?.[1] || '';
+    const phone = field('txtPhoneDataEntry','txtPhone').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'');
+    const compact = x => x.toLowerCase().replace(/[^a-z0-9]/g,'');
+    const valid = x => /^[a-z0-9._%+\-]+@[a-z0-9.-]+\.[a-z]{2,24}$/i.test(x);
+    const current = String(existing || field('txtEmail')).trim().toLowerCase();
+    const parts = [city, state, zip !== '00100' ? zip : '', ...(phone.length === 10 ? [phone, '1'+phone, phone.slice(0,3),phone.slice(3,6),phone.slice(3),phone.slice(6)] : [])].map(compact).filter(Boolean);
+    const tokens = [...new Set(parts)].sort((a,b)=>b.length-a.length);
+    function contactOnly(text) {
+        const t = compact(text);
+        if (!t) return false;
+        const seen = new Set([0]);
+        for (let i=0;i<t.length;i++) if (seen.has(i)) for (const token of tokens) if (t.startsWith(token,i)) seen.add(i+token.length);
+        return seen.has(t.length);
+    }
+    // A confirmed existing address must not gain any contact-data prefix/suffix.
+    if (valid(current) && lower !== current) {
+        if (lower.endsWith(current) && contactOnly(lower.slice(0,-current.length))) return current;
+        const at = lower.indexOf('@'), ca = current.indexOf('@');
+        if (at>0 && lower.slice(at)===current.slice(ca) && lower.slice(0,at).startsWith(current.slice(0,ca)) && contactOnly(lower.slice(ca,at))) return current;
+    }
+    // Without a clean existing address, prove the state/ZIP boundary in the header.
+    // Require the confirmed city before the state to avoid damaging real usernames.
+    if (!city || !state || !zip || zip === '00100') return original;
+    const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const cityPattern = city.split(/\s+/).map(esc).join('\\s*');
+    const boundary = new RegExp('(?:^|[^a-z])'+cityPattern+'\\s*,?\\s*'+esc(state)+'\\s*'+esc(zip)+'\\s*([a-z0-9._%+\\-]+@[a-z0-9.-]+\\.[a-z]{2,24})','gi');
+    const sources = [field('txtResumeRaw')];
+    try { const frame = document.querySelector('iframe[src*="displayresumetext.asp"]') || document.querySelector('#divResumeContainer iframe'); sources.push(frame?.contentDocument?.body?.innerText || ''); } catch (_) {}
+    for (const source of sources) for (const hit of source.slice(0,900).matchAll(boundary)) {
+        const repaired=hit[1].toLowerCase();
+        if (valid(repaired) && lower.endsWith(repaired) && contactOnly(lower.slice(0,-repaired.length))) return repaired;
+    }
+    return original;
+}
+
 function sanitizeEmail(email) {
     if (!email) return email;
 
-    let clean = frt7StripCombinedZipPhoneEmailPrefix(frt7RemoveAppendedWebsite(String(email).trim()));
+    let clean = frt7StripCombinedZipPhoneEmailPrefix(frt7RemoveAppendedWebsite(frt7ContactEmailBoundary(email)));
 
     // v328: A leading hyphen can be captured from flattened resume punctuation.
     // Never allow leading hyphens in an email; preserve internal hyphens.
@@ -790,7 +833,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.528";
+    const FRT7_BUILD_ID = "9.6.529";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6034,6 +6077,11 @@ function fillNameFieldsWithLoadRetries() {
         const current = String(currentEmail || "").trim().toLowerCase();
         const proposed = String(proposedEmail || "").trim().toLowerCase();
 
+        if (proposed !== current && frt7ContactEmailBoundary(proposed, current).toLowerCase() === current) {
+            console.info('Toolbar EMAIL v529: blocked contact-data contamination; preserved existing email.');
+            return true;
+        }
+
         // If nothing would change, there is nothing to block.
         if (current && current === proposed) return false;
 
@@ -6575,7 +6623,7 @@ function fillNameFieldsWithLoadRetries() {
                 if (found.size === 1) {
                     const confirmed = [...found][0];
                     if (isManualContactLocked('email', emailInput) || shouldBlockProtectedEmailChange(actual, confirmed)) return false;
-                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                     console.info(`Toolbar EMAIL v526: recovered NoEmail name-split address: "${confirmed}".`);
                     return true;
                 }
@@ -6592,7 +6640,7 @@ function fillNameFieldsWithLoadRetries() {
                 if (found.size === 1) {
                     const confirmed = [...found][0];
                     if (isManualContactLocked('email', emailInput) || shouldBlockProtectedEmailChange(actual, confirmed)) return false;
-                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                     frt7FbsplEmailStatus();
                     console.info(`Toolbar EMAIL v524: recovered proxy-matching whitespace email: "${confirmed}".`);
                     return true;
@@ -6658,7 +6706,7 @@ function fillNameFieldsWithLoadRetries() {
                 }
                 if (!isManualContactLocked('email', emailInput) &&
                     !shouldBlockProtectedEmailChange(actual, confirmed)) {
-                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                     frt7FbsplEmailStatus();
                     console.info(`Toolbar EMAIL v507: recovered verified-name split: "${actual}" -> "${confirmed}".`);
                     return true;
@@ -6744,7 +6792,7 @@ function fillNameFieldsWithLoadRetries() {
                 if (existing.toLowerCase() === confirmed.toLowerCase()) return true;
                 if (!isManualContactLocked('email', emailInput) &&
                     !shouldBlockProtectedEmailChange(existing, confirmed)) {
-                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                     console.info(`Toolbar EMAIL v504: verified unique resume header email: "${existing}" -> "${confirmed}".`);
                     return true;
                 }
@@ -6794,7 +6842,7 @@ function fillNameFieldsWithLoadRetries() {
                     if (!isManualContactLocked('email', emailInput) &&
                         !shouldBlockProtectedEmailChange(actual, confirmed) &&
                         !isObviousOcrEmailDomainIssue(confirmed)) {
-                        runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                        runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                         frt7FbsplEmailStatus();
                         console.info(`Toolbar EMAIL v495: joined name-verified split email: "${actual}" -> "${confirmed}".`);
                         return true;
@@ -6836,7 +6884,7 @@ function fillNameFieldsWithLoadRetries() {
                     if (!isManualContactLocked('email', emailInput) &&
                         !shouldBlockProtectedEmailChange(actual, confirmed) &&
                         !isObviousOcrEmailDomainIssue(confirmed)) {
-                        runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                        runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                         frt7FbsplEmailStatus();
                         console.info(`Toolbar EMAIL v494: repaired single dot-space contact-header email: "${actual}" -> "${confirmed}".`);
                         return true;
@@ -6879,7 +6927,7 @@ function fillNameFieldsWithLoadRetries() {
                     if (!isManualContactLocked('email', emailInput) &&
                         !shouldBlockProtectedEmailChange(actual, confirmed) &&
                         !isObviousOcrEmailDomainIssue(confirmed)) {
-                        runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                        runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                         frt7FbsplEmailStatus();
                         console.info(`Toolbar EMAIL v493: repaired single @-space contact-header email: "${actual}" -> "${confirmed}".`);
                         return true;
@@ -6923,7 +6971,7 @@ function fillNameFieldsWithLoadRetries() {
                 if (!isManualContactLocked('email', emailInput) &&
                     !shouldBlockProtectedEmailChange(existing, confirmed) &&
                     !isObviousOcrEmailDomainIssue(confirmed)) {
-                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                     frt7FbsplEmailStatus();
                     console.info(`Toolbar EMAIL v472: repaired isolated known-provider header gap: "${existing}" -> "${confirmed}".`);
                     return true;
@@ -6951,7 +6999,7 @@ function fillNameFieldsWithLoadRetries() {
                     if (confirmed === existing) { frt7FbsplEmailStatus(); return true; }
                     if (!isManualContactLocked('email', emailInput) &&
                         !shouldBlockProtectedEmailChange(existing, confirmed)) {
-                        runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                        runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                         frt7FbsplEmailStatus();
                         console.info(`Toolbar EMAIL v458: recovered email after exact verified contact phone: "${existing}" -> "${confirmed}".`);
                         return true;
@@ -6974,7 +7022,7 @@ function fillNameFieldsWithLoadRetries() {
                         console.info('Toolbar EMAIL v492: confirmed header email differs, but existing email protections blocked a write.');
                         return false;
                     }
-                    runInternalEmailWrite(() => { emailInput.value = contactConfirmed; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(contactConfirmed, emailInput.value); triggerEvents(emailInput); });
                     frt7FbsplEmailStatus();
                     console.info(`Toolbar EMAIL v492: wrote confirmed header email to actual field: "${actual}" -> "${contactConfirmed}".`);
                     return true;
@@ -7016,7 +7064,7 @@ function fillNameFieldsWithLoadRetries() {
                     }
                     if (!isManualContactLocked('email', emailInput) &&
                         !shouldBlockProtectedEmailChange(existing, confirmed)) {
-                        runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                        runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                         frt7FbsplEmailStatus();
                         console.info(`Toolbar EMAIL v417: chose unique complete email over ambiguous PDF candidates: "${existing}" -> "${confirmed}".`);
                         return true;
@@ -7037,7 +7085,7 @@ function fillNameFieldsWithLoadRetries() {
                         return true;
                     }
                     if (isManualContactLocked('email', emailInput) || shouldBlockProtectedEmailChange(existing, first)) break;
-                    runInternalEmailWrite(() => { emailInput.value = first; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(first, emailInput.value); triggerEvents(emailInput); });
                     frt7FbsplEmailStatus();
                     console.info(`Toolbar EMAIL v445: chose first intact contact-header email: "${existing}" -> "${first}".`);
                     return true;
@@ -7071,7 +7119,7 @@ function fillNameFieldsWithLoadRetries() {
             }
             if (broken.length === 1 && !isManualContactLocked('email', emailInput) &&
                 !shouldBlockProtectedEmailChange(existing, broken[0])) {
-                runInternalEmailWrite(() => { emailInput.value = broken[0]; triggerEvents(emailInput); });
+                runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(broken[0], emailInput.value); triggerEvents(emailInput); });
                 frt7FbsplEmailStatus();
                 console.info(`Toolbar EMAIL v401: recovered email: "${existing}" -> "${broken[0]}".`);
                 return true;
@@ -7102,7 +7150,7 @@ function fillNameFieldsWithLoadRetries() {
                 if (confirmed === existing) { frt7FbsplEmailStatus(); return true; }
                 if (!isManualContactLocked('email', emailInput) &&
                     !shouldBlockProtectedEmailChange(existing, confirmed)) {
-                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                     frt7FbsplEmailStatus();
                     console.info(`Toolbar EMAIL v500: repaired isolated split .co m: "${existing}" -> "${confirmed}".`);
                     return true;
@@ -7125,7 +7173,7 @@ function fillNameFieldsWithLoadRetries() {
                 if (confirmed === existing) { frt7FbsplEmailStatus(); return true; }
                 if (!isManualContactLocked('email', emailInput) &&
                     !shouldBlockProtectedEmailChange(existing, confirmed)) {
-                    runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
                     frt7FbsplEmailStatus();
                     console.info(`Toolbar EMAIL v468: repaired known-provider space before .com: "${existing}" -> "${confirmed}".`);
                     return true;
@@ -7140,7 +7188,7 @@ function fillNameFieldsWithLoadRetries() {
             if (corrected.length === 1 && corrected[0] !== existing &&
                 !isManualContactLocked('email', emailInput) &&
                 !shouldBlockProtectedEmailChange(existing, corrected[0])) {
-                runInternalEmailWrite(() => { emailInput.value = corrected[0]; triggerEvents(emailInput); });
+                runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(corrected[0], emailInput.value); triggerEvents(emailInput); });
                 frt7FbsplEmailStatus();
                 console.info(`Toolbar EMAIL v440: corrected known-provider .comm header typo: "${existing}" -> "${corrected[0]}".`);
                 return true;
@@ -7158,7 +7206,7 @@ function fillNameFieldsWithLoadRetries() {
             if (unique.length === 1 && unique[0] !== existing &&
                 !isManualContactLocked('email', emailInput) &&
                 !shouldBlockProtectedEmailChange(existing, unique[0])) {
-                runInternalEmailWrite(() => { emailInput.value = unique[0]; triggerEvents(emailInput); });
+                runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(unique[0], emailInput.value); triggerEvents(emailInput); });
                 frt7FbsplEmailStatus();
                 console.info(`Toolbar EMAIL v416: corrected exact Yahoo .om header typo: "${existing}" -> "${unique[0]}".`);
                 return true;
@@ -7230,7 +7278,7 @@ function fillNameFieldsWithLoadRetries() {
         }
 
         runInternalEmailWrite(() => {
-            emailInput.value = email;
+            emailInput.value = frt7ContactEmailBoundary(email, emailInput.value);
             triggerEvents(emailInput);
         });
         return true;
