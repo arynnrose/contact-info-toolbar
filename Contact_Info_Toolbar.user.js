@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.531
+// @version      9.6.532
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.531";
+    const FRT7_BUILD_ID = "9.6.532";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -4430,6 +4430,82 @@ function getResumeHeaderLines() {
     });
     return lines;
 }
+// v532: A site-invented hyphen is not evidence of a compound surname.
+// Require the entire existing surname as separate words in the first rendered
+// line, independent contact evidence, and the normal terminal-surname rule.
+function frt7V532SeparateSurname(existingFirst, existingLast, proposedFirst, proposedLast) {
+    const fold = v => normalizeUnicode(String(v || '')).normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '').replace(/[’]/g, "'")
+        .replace(/[-‐‑–—]/g, '-').replace(/\s+/g, ' ').trim().toLowerCase();
+    const first = fold(existingFirst), old = fold(existingLast), next = fold(proposedLast);
+    if (!first || first !== fold(proposedFirst) || !old.includes('-')) return false;
+    const parts = old.split('-').map(x => x.trim());
+    if (parts.some(x => !/^[a-z][a-z' ]+[a-z]$|^[a-z]{2}$/i.test(x))) return false;
+    const separate = parts.join(' ');
+    if (next !== fold(enforceSingleLastName(separate)) || next === old) return false;
+    try {
+        const iframe = document.querySelector('#divResumeContainer iframe');
+        const doc = iframe?.contentDocument || iframe?.contentWindow?.document;
+        const text = doc?.querySelector('.Section1')?.innerText || doc?.body?.innerText || '';
+        const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+        if (fold(lines[0]) !== first + ' ' + separate) return false;
+        const contact = lines.slice(1, 7).join(' ');
+        if (!/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(contact) &&
+            !/\b\d{3}[\s.()-]*\d{3}[\s.()-]*\d{4}\b/.test(contact)) return false;
+        return true;
+    } catch (_) { return false; }
+}
+
+    function frt7V461ConfirmedHyphenSurnameShortening(existingFirst, existingLast, proposedFirst, proposedLast) {
+        const fold = value => normalizeUnicode(String(value || ""))
+            .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+            .replace(/[’]/g, "'").toLowerCase().replace(/\s+/g, " ").trim();
+        const oldParts = fold(existingLast).split(/[-‐‑–—]/).map(x => x.trim());
+        const shortLast = fold(proposedLast);
+        if (oldParts.length < 2 || oldParts.some(x => !x) ||
+            fold(existingFirst) !== fold(proposedFirst) ||
+            !oldParts.slice(0, -1).some((_, i) => oldParts.slice(0, i + 1).join("-") === shortLast)) return false;
+
+        // v485: A clearly isolated rendered heading may be authoritative even
+        // when the flattened raw text lacks the old City, ST ZIP | boundary.
+        // Require the heading to be the FIRST visible resume line, followed by
+        // independent contact evidence. Never allow a clipped/split surname.
+        const heading = getExplicitResumeNameHeading();
+        if (!heading?.renderedFirstLine ||
+            fold(heading.first) !== fold(proposedFirst) ||
+            fold(heading.last) !== shortLast ||
+            fold(heading.renderedLine) !== `${fold(proposedFirst)} ${shortLast}`) {
+            console.info("Toolbar NAME v485: hyphen shortening denied: no exact standalone rendered heading.");
+            return false;
+        }
+        const iframe = document.querySelector("#divResumeContainer iframe");
+        let doc;
+        try { doc = iframe?.contentDocument || iframe?.contentWindow?.document; } catch (_) {}
+        const rendered = String(doc?.querySelector(".Section1")?.innerText || doc?.body?.innerText || "");
+        const lines = rendered.split(/\r?\n/).map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean);
+        if (!lines.length || fold(lines[0]) !== fold(heading.renderedLine)) {
+            console.info("Toolbar NAME v485: hyphen shortening denied: heading is not first rendered line.");
+            return false;
+        }
+        const contact = lines.slice(1, 7).join(" ");
+        const hasEmail = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(contact);
+        const hasPhone = /(?:\+?1[\s.()-]*)?\(?\d{3}\)?[\s.()-]*\d{3}[\s.()-]*\d{4}/.test(contact);
+        if (!hasEmail && !hasPhone) {
+            console.info("Toolbar NAME v485: hyphen shortening denied: no nearby contact evidence.");
+            return false;
+        }
+        // Reject evidence that the full surname is present in the opening
+        // header despite the short rendered line (e.g. broken Word table).
+        const header = lines.slice(0, 7).join(" ").toLowerCase();
+        if (header.includes(fold(existingLast))) {
+            console.info("Toolbar NAME v485: hyphen shortening denied: full surname also in rendered header.");
+            return false;
+        }
+        console.info(`Toolbar NAME v485: standalone first-line heading and nearby contact confirm ${proposedFirst} ${proposedLast}; allowing whole hyphen component correction from "${existingLast}".`);
+        return true;
+    }
+
+
 function isAutoNameConfirmed(name) {
     if (!name?.first || !name?.last) return false;
 
@@ -4451,6 +4527,7 @@ function isAutoNameConfirmed(name) {
                 normalizeNameForCompare(enforceSingleLastName(normalized.slice(fullFirst.length + 1))) === last) return true;
         }
     }
+    if (frt7V532SeparateSurname(currentFirst512, currentLast512, name.first, name.last)) return true;
     if (name.lateVerifiedHeading) return true; // v425: independently verified, uniquely matched late heading
 
     // Section headings, job words, and resume labels can appear in large bold
@@ -5320,7 +5397,8 @@ function fillNameFields(options = {}) {
                 if (splitSurnameConfirmed) break;
             }
 
-            if (splitSurnameConfirmed && !frt7V434ConcatenatedHeader) {
+            if (splitSurnameConfirmed && !frt7V434ConcatenatedHeader &&
+                !frt7V532SeparateSurname(existingFirstForSplitGuard, existingLastForSplitGuard, proposedFirstForSplitGuard, proposedLastForSplitGuard)) {
                 traceAuto("GUARD", "v261 split-surname preservation");
                 console.info(
                     `Toolbar NAME v261: preserved existing Last Name "${existingLastForSplitGuard}" ` +
@@ -5333,54 +5411,6 @@ function fillNameFields(options = {}) {
 
     // v461: Exact raw-header + rendered-heading corroboration for whole
     // hyphen-component shortening only. Never permit partial-word truncation.
-    function frt7V461ConfirmedHyphenSurnameShortening(existingFirst, existingLast, proposedFirst, proposedLast) {
-        const fold = value => normalizeUnicode(String(value || ""))
-            .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-            .replace(/[’]/g, "'").toLowerCase().replace(/\s+/g, " ").trim();
-        const oldParts = fold(existingLast).split(/[-‐‑–—]/).map(x => x.trim());
-        const shortLast = fold(proposedLast);
-        if (oldParts.length < 2 || oldParts.some(x => !x) ||
-            fold(existingFirst) !== fold(proposedFirst) ||
-            !oldParts.slice(0, -1).some((_, i) => oldParts.slice(0, i + 1).join("-") === shortLast)) return false;
-
-        // v485: A clearly isolated rendered heading may be authoritative even
-        // when the flattened raw text lacks the old City, ST ZIP | boundary.
-        // Require the heading to be the FIRST visible resume line, followed by
-        // independent contact evidence. Never allow a clipped/split surname.
-        const heading = getExplicitResumeNameHeading();
-        if (!heading?.renderedFirstLine ||
-            fold(heading.first) !== fold(proposedFirst) ||
-            fold(heading.last) !== shortLast ||
-            fold(heading.renderedLine) !== `${fold(proposedFirst)} ${shortLast}`) {
-            console.info("Toolbar NAME v485: hyphen shortening denied: no exact standalone rendered heading.");
-            return false;
-        }
-        const iframe = document.querySelector("#divResumeContainer iframe");
-        let doc;
-        try { doc = iframe?.contentDocument || iframe?.contentWindow?.document; } catch (_) {}
-        const rendered = String(doc?.querySelector(".Section1")?.innerText || doc?.body?.innerText || "");
-        const lines = rendered.split(/\r?\n/).map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean);
-        if (!lines.length || fold(lines[0]) !== fold(heading.renderedLine)) {
-            console.info("Toolbar NAME v485: hyphen shortening denied: heading is not first rendered line.");
-            return false;
-        }
-        const contact = lines.slice(1, 7).join(" ");
-        const hasEmail = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(contact);
-        const hasPhone = /(?:\+?1[\s.()-]*)?\(?\d{3}\)?[\s.()-]*\d{3}[\s.()-]*\d{4}/.test(contact);
-        if (!hasEmail && !hasPhone) {
-            console.info("Toolbar NAME v485: hyphen shortening denied: no nearby contact evidence.");
-            return false;
-        }
-        // Reject evidence that the full surname is present in the opening
-        // header despite the short rendered line (e.g. broken Word table).
-        const header = lines.slice(0, 7).join(" ").toLowerCase();
-        if (header.includes(fold(existingLast))) {
-            console.info("Toolbar NAME v485: hyphen shortening denied: full surname also in rendered header.");
-            return false;
-        }
-        console.info(`Toolbar NAME v485: standalone first-line heading and nearby contact confirm ${proposedFirst} ${proposedLast}; allowing whole hyphen component correction from "${existingLast}".`);
-        return true;
-    }
 
     // v355: Apply the EXISTING v265 rendered-refinement truncation protection
     // to the primary Auto Name write path too. v261 only checks txtResumeRaw,
@@ -5403,6 +5433,7 @@ function fillNameFields(options = {}) {
             proposedFold.length < currentFold.length &&
             (currentFold.startsWith(proposedFold) || currentFold.endsWith(proposedFold)) &&
             !frt7V434ConcatenatedHeader &&
+            !frt7V532SeparateSurname(existingFirst, existingLast, proposedFirst, proposedLast) &&
             !frt7V461ConfirmedHyphenSurnameShortening(existingFirst, existingLast, proposedFirst, proposedLast)) {
             console.info(`Toolbar NAME v355: existing v265 surname truncation protection applied to primary Auto path; preserved "${existingLast}" instead of "${proposedLast}" (raw resume may be empty; iframe name may be split).`);
             traceAuto("BLOCK", "v355 prefix/suffix truncation protection");
@@ -5497,6 +5528,9 @@ function fillNameFields(options = {}) {
         }
     }
 
+    if (frt7V532SeparateSurname(firstInput.value, lastInput.value, name.first, name.last)) {
+        console.info(`Toolbar NAME v532: confirmed separate surnames in rendered heading; corrected "${lastInput.value}" -> "${name.last}".`);
+    }
     traceAuto("ALLOW", `writing first=${JSON.stringify(name.first)} last=${JSON.stringify(name.last)}`);
     const originalBeforeAuto = {
         first: String(firstInput.value || "").trim(),
@@ -5622,6 +5656,7 @@ function scheduleRenderedNameRefinement() {
             proposedLastFoldForTruncation.length < currentLastFoldForTruncation.length &&
             (currentLastFoldForTruncation.startsWith(proposedLastFoldForTruncation) ||
              currentLastFoldForTruncation.endsWith(proposedLastFoldForTruncation)) &&
+            !frt7V532SeparateSurname(currentFirst, currentLast, proposedFirst, proposedLast) &&
             !frt7V461ConfirmedHyphenSurnameShortening(currentFirst, currentLast, proposedFirst, proposedLast)
         ) {
             console.info(
