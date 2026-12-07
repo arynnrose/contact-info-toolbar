@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.529
+// @version      9.6.530
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -470,6 +470,11 @@ function frt7ContactEmailBoundary(value, existing = '') {
         for (let i=0;i<t.length;i++) if (seen.has(i)) for (const token of tokens) if (t.startsWith(token,i)) seen.add(i+token.length);
         return seen.has(t.length);
     }
+    // v530: Explicit state + ZIP guard, independent of city parsing.
+    if (valid(current) && zip && zip !== '00100' && /^[a-z]{2}$/i.test(state)) {
+        const prefix = state.toLowerCase() + zip;
+        if (lower === prefix + current) return current;
+    }
     // A confirmed existing address must not gain any contact-data prefix/suffix.
     if (valid(current) && lower !== current) {
         if (lower.endsWith(current) && contactOnly(lower.slice(0,-current.length))) return current;
@@ -833,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.529";
+    const FRT7_BUILD_ID = "9.6.530";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6596,6 +6601,7 @@ function fillNameFieldsWithLoadRetries() {
         return [...result];
     }
     function fillEmailField() {
+        console.info('Toolbar EMAIL v530: confirmed-contact boundary protection active (build 9.6.530).');
         const email = frt7RemoveContactPhoneFromEmail(frt7ResumeEmailForContact());
         const emailInput = document.querySelector("#txtEmail");
         if (!emailInput) {
@@ -6787,9 +6793,13 @@ function fillNameFieldsWithLoadRetries() {
                 }
             }
             if (candidates.size === 1) {
-                const confirmed = [...candidates][0];
                 const existing = String(emailInput.value || '').trim();
-                if (existing.toLowerCase() === confirmed.toLowerCase()) return true;
+                const proposed = [...candidates][0];
+                const confirmed = frt7ContactEmailBoundary(proposed, existing);
+                if (existing.toLowerCase() === confirmed.toLowerCase()) {
+                    console.info('Toolbar EMAIL v530: preserved existing email after header boundary validation.');
+                    return true;
+                }
                 if (!isManualContactLocked('email', emailInput) &&
                     !shouldBlockProtectedEmailChange(existing, confirmed)) {
                     runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(confirmed, emailInput.value); triggerEvents(emailInput); });
