@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.532
+// @version      9.6.533
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.532";
+    const FRT7_BUILD_ID = "9.6.533";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6635,8 +6635,70 @@ function fillNameFieldsWithLoadRetries() {
         }
         return [...result];
     }
+    // v533: Resolve a multi-email header only from intact resume addresses and
+    // a confirmed applicant name. Never construct a username or choose by order.
+    function frt7HeaderEmailSourcesV533() {
+        const sources = [];
+        try {
+            const frame = document.querySelector('iframe[src*="displayresumetext.asp"]') ||
+                document.querySelector('#divResumeContainer iframe');
+            const doc = frame?.contentDocument || frame?.contentWindow?.document;
+            const rendered = String(doc?.body?.innerText || '');
+            if (rendered.trim()) sources.push(rendered);
+        } catch (_) {}
+        const raw = String(document.getElementById('txtResumeRaw')?.value || '');
+        if (raw.trim()) sources.push(raw);
+        return sources;
+    }
+    function frt7HeaderEmailTextV533(source) {
+        return String(source || '').slice(0, 900).split(/\b(?:(?:PROFESSIONAL\s+)?SUMMARY|OBJECTIVE|WORK\s+EXPERIENCE|WORK\s+AUTHORIZATION|CORE\s+SKILLS|EDUCATION|QUALIFICATIONS)\b/i)[0].slice(0, 650);
+    }
+    function frt7IntactHeaderEmailsV533(sources) {
+        const exact = new Set();
+        const re = /(^|[^A-Z0-9._%+\-@])([A-Z0-9._%+\-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,24})(?=$|[^A-Z0-9.\-@]|\.(?![A-Z0-9]))/gi;
+        for (const source of sources) {
+            for (const match of frt7HeaderEmailTextV533(source).matchAll(re)) {
+                const address = match[2].toLowerCase();
+                if (!address.startsWith('.') && !isObviousOcrEmailDomainIssue(address)) exact.add(address);
+            }
+        }
+        return exact;
+    }
+    function frt7ResolveHeaderEmailConflictV533(candidates, sources, existing) {
+        if (candidates.size < 2) return null;
+        const current = String(existing || '').trim().toLowerCase();
+        // An existing exact resume address wins even if a different address
+        // matches the name better. Do not mistake a substring for a full address.
+        if (current && /^[a-z0-9._%+\-]+@[a-z0-9.-]+\.[a-z]{2,24}$/i.test(current)) {
+            const escaped = current.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const present = new RegExp('(^|[^a-z0-9._%+\\-@])' + escaped + '(?=$|[^a-z0-9.\\-@]|\\.(?![a-z0-9]))', 'i');
+            if (sources.some(source => present.test(source))) return current;
+        }
+        const first = String(document.getElementById('txtFirstNameDataEntry')?.value || document.getElementById('txtFirstName')?.value || '').trim();
+        const last = String(document.getElementById('txtLastNameDataEntry')?.value || document.getElementById('txtLastName')?.value || '').trim();
+        if (!first || !last || !isAutoNameConfirmed({ first, last })) return null;
+        const fold = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+        const f = fold(first), l = fold(last);
+        if (f.length < 2 || l.length < 2 || f.length + l.length < 6 || f === l) return null;
+        // Whole local-part structure, not arbitrary substring matches. Permit
+        // separators, a single middle initial, and ordinary numeric affixes.
+        const pattern = new RegExp('^\\d*(?:' + f + '\\d*[a-z]?\\d*' + l + '|' + l + '\\d*[a-z]?\\d*' + f + ')\\d*$');
+        const matches = [...candidates].filter(address => pattern.test(address.split('@')[0].replace(/[._+\-]/g, '')));
+        if (matches.length !== 1) return null;
+        const proposed = matches[0];
+        // Conflict resolution must not rely on any reconstructed or modified
+        // email, and must never carry a verified ZIP/phone fragment into it.
+        if (!frt7IntactHeaderEmailsV533(sources).has(proposed) || sanitizeEmail(proposed) !== proposed ||
+            frt7ContactEmailBoundary(proposed, current) !== proposed || isObviousOcrEmailDomainIssue(proposed)) return null;
+        const zip = String(document.getElementById('txtZipDataEntry')?.value || document.getElementById('txtZip')?.value || '').match(/^\d{5}/)?.[0] || '';
+        const phone = String(document.getElementById('txtPhoneDataEntry')?.value || document.getElementById('txtPhone')?.value || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+        const numbers = proposed.split('@')[0].match(/\d+/g) || [];
+        const blocked = [zip !== '00100' ? zip : '', ...(phone.length === 10 ? [phone, phone.slice(0,3), phone.slice(3,6), phone.slice(3), phone.slice(6)] : [])].filter(Boolean);
+        if (numbers.some(number => blocked.some(part => number.includes(part)))) return null;
+        return proposed;
+    }
     function fillEmailField() {
-        console.info('Toolbar EMAIL v530: confirmed-contact boundary protection active (build 9.6.530).');
+        console.info(`Toolbar EMAIL v530: confirmed-contact boundary protection active (build ${FRT7_BUILD_ID}).`);
         const email = frt7RemoveContactPhoneFromEmail(frt7ResumeEmailForContact());
         const emailInput = document.querySelector("#txtEmail");
         if (!emailInput) {
@@ -6766,19 +6828,10 @@ function fillNameFieldsWithLoadRetries() {
         // otherwise returns false even when the header contains a perfect email.
         // Never join separated tokens or guess a provider. Conflicts are no-touch.
         {
-            const headerSources = [];
-            try {
-                const frame = document.querySelector('iframe[src*="displayresumetext.asp"]') ||
-                    document.querySelector('#divResumeContainer iframe');
-                const doc = frame?.contentDocument || frame?.contentWindow?.document;
-                const rendered = String(doc?.body?.innerText || '');
-                if (rendered.trim()) headerSources.push(rendered);
-            } catch (_) {}
-            const raw = String(document.getElementById('txtResumeRaw')?.value || '');
-            if (raw.trim()) headerSources.push(raw);
+            const headerSources = frt7HeaderEmailSourcesV533();
             const candidates = new Set();
             for (const source of headerSources) {
-                let header = source.slice(0, 900).split(/\b(?:(?:PROFESSIONAL\s+)?SUMMARY|OBJECTIVE|WORK\s+EXPERIENCE|WORK\s+AUTHORIZATION|CORE\s+SKILLS|EDUCATION|QUALIFICATIONS)\b/i)[0].slice(0, 650);
+                let header = frt7HeaderEmailTextV533(source);
                 // v523: Restore isolated pipe-delimited PDF email repair BEFORE
                 // v504 can accept only the trailing fragment. Require a complete
                 // contact field and either proxy-prefix evidence or a phone field.
@@ -6843,7 +6896,20 @@ function fillNameFieldsWithLoadRetries() {
                 }
                 console.info('Toolbar EMAIL v504: unique header email blocked by manual/protected lock.');
             } else if (candidates.size > 1) {
-                console.warn('Toolbar EMAIL v504: conflicting header emails; preserving existing contact.');
+                const existing = String(emailInput.value || '').trim();
+                const selected = frt7ResolveHeaderEmailConflictV533(candidates, headerSources, existing);
+                if (selected && existing.toLowerCase() === selected) {
+                    console.info('Toolbar EMAIL v533: preserved existing exact resume email among multiple addresses.');
+                    return true;
+                }
+                if (selected && !isManualContactLocked('email', emailInput) &&
+                    !shouldBlockProtectedEmailChange(existing, selected)) {
+                    runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(selected, emailInput.value); triggerEvents(emailInput); });
+                    frt7FbsplEmailStatus();
+                    console.info(`Toolbar EMAIL v533: selected unique confirmed-name header email: "${existing}" -> "${selected}".`);
+                    return true;
+                }
+                console.warn('Toolbar EMAIL v533: conflicting header emails unresolved or protected; preserving existing contact.');
                 return false;
             }
         }
@@ -7529,7 +7595,13 @@ function fillNameFieldsWithLoadRetries() {
                 return finish(startingSignature || getCurrentApplicantSignature());
             }
 
-            const expected = String(sanitizeEmail(frt7RemoveContactPhoneFromEmail(rawEmail)) || "").trim().toLowerCase();
+            // v533: The generic extractor can return a different header address
+            // from the protected Email button. Verify against the same conflict
+            // decision instead of retrying a successful name-based correction.
+            const headerSources = frt7HeaderEmailSourcesV533();
+            const intactHeaderEmails = frt7IntactHeaderEmailsV533(headerSources);
+            const conflictChoice = frt7ResolveHeaderEmailConflictV533(intactHeaderEmails, headerSources, current);
+            const expected = conflictChoice || String(sanitizeEmail(frt7RemoveContactPhoneFromEmail(rawEmail)) || "").trim().toLowerCase();
             if (!expected) return finish();
 
             if (shouldBlockProtectedEmailChange(current, expected)) {
