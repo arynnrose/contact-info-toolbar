@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.533
+// @version      9.6.534
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.533";
+    const FRT7_BUILD_ID = "9.6.534";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -1685,6 +1685,19 @@ function isUsableTenDigitPhone(digits) {
             !REJECTED_HARD_WORDS.has(rejectedToken));
     }
 
+    // v534: Keep a verified, already-loaded name when its non-vocabulary
+    // surname was word-blocked solely because it can also be a city. Do not
+    // modify the shared blacklist or allow a newly proposed blocked name.
+    function frt7VerifiedUnchangedSurnameWordV534(name, token) {
+        if (REJECTED_HARD_WORDS.has(token)) return false;
+        const first = normalizeRejectedName(name?.first), last = normalizeRejectedName(name?.last);
+        const currentFirst = normalizeRejectedName((document.getElementById('txtFirstNameDataEntry') || document.getElementById('txtFirstName'))?.value);
+        const currentLast = normalizeRejectedName((document.getElementById('txtLastNameDataEntry') || document.getElementById('txtLastName'))?.value);
+        if (!first || !last || first!==currentFirst || last!==currentLast || !last.split(/\s+/).includes(token)) return false;
+        const loc = frt7DistinctSurnameHeaderLocationV534(document.getElementById('txtResumeRaw')?.value || '');
+        return Boolean(loc && normalizeRejectedName(loc.city)===token);
+    }
+
     function isRejectedAutoName(name) {
         const fullName = `${name?.first || ""} ${name?.last || ""}`.trim();
         const normalizedFullName = normalizeRejectedName(fullName);
@@ -1700,7 +1713,8 @@ function isUsableTenDigitPhone(digits) {
 
             if (entryWords.length === 1) {
                 if (blockMode === "word" && proposedWords.includes(entryWords[0]) &&
-                    !frt7IsUnchangedFirstNameWordException(name, entryWords[0])) {
+                    !frt7IsUnchangedFirstNameWordException(name, entryWords[0]) &&
+                    !frt7VerifiedUnchangedSurnameWordV534(name, entryWords[0])) {
                     console.warn(`Toolbar NAME v64: hard word-blocked "${fullName}" because it contains "${entry.name}".`);
                     return true;
                 }
@@ -1739,7 +1753,8 @@ function isUsableTenDigitPhone(digits) {
 
             if (entryWords.length === 1) {
                 if (blockMode === "word" && proposedWords.includes(entryWords[0]) &&
-                    !frt7IsUnchangedFirstNameWordException(name, entryWords[0])) return true;
+                    !frt7IsUnchangedFirstNameWordException(name, entryWords[0]) &&
+                    !frt7VerifiedUnchangedSurnameWordV534(name, entryWords[0])) return true;
                 if (blockMode === "exact" && normalizedFullName === normalizedEntry) return true;
             } else if (normalizedFullName === normalizedEntry) {
                 return true;
@@ -2622,6 +2637,8 @@ function isUsableTenDigitPhone(digits) {
     }
 
     function findUsCityDatabaseInHeader(text) {
+        const surnameHeaderV534 = frt7DistinctSurnameHeaderLocationV534(text);
+        if (surnameHeaderV534) return surnameHeaderV534;
         if (!usCityDbLoaded || !text) return null;
         const rawStart = String(text).slice(0, 1800);
         const sectionStop = findTrueResumeSectionStop(rawStart);
@@ -9568,6 +9585,76 @@ function learnedCityCollidesWithApplicantLastName(city) {
     );
 }
 
+// v534: A surname is not a location by itself. A SECOND occurrence, written
+// as a verified City, State in the actual contact header, is different evidence.
+// Keep all original collision vetoes for unproven names and standalone cities.
+function frt7DistinctSurnameHeaderLocationV534(text) {
+    const raw = String(text || '').slice(0, 1800);
+    if (!raw) return null;
+    const stop = findTrueResumeSectionStop(raw);
+    const head = raw.slice(0, Math.min(900, stop >= 0 ? stop : 900))
+        .replace(/&#(?:128205|x1f4cd);/gi, ' 📍 ')
+        .replace(/&#(?:128222|x1f4de);/gi, ' 📞 ')
+        .replace(/&#(?:128231|x1f4e7);/gi, ' ✉ ')
+        .replace(/&#(?:8209|x2011);/gi, '-')
+        .replace(/[\u2010-\u2015\u2212]/g, '-');
+    const field = (...ids) => ids.map(id => String(document.getElementById(id)?.value || '').trim()).find(Boolean) || '';
+    const currentFirst = field('txtFirstNameDataEntry','txtFirstName');
+    const currentLast = field('txtLastNameDataEntry','txtLastName');
+    const originalFirst = String(window.__frt7_original?.first || '').trim();
+    const originalLast = String(window.__frt7_original?.last || '').trim();
+    const initialLast = String(window.__frt7_initial_loaded_last_name || '').trim();
+    const names = [[currentFirst,currentLast],[originalFirst,originalLast],[currentFirst,initialLast]];
+    const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g,'\\s+');
+    const spans = [];
+    for (const [first,last] of names) {
+        if (!first || !last) continue;
+        const re = new RegExp('(^|[^A-Za-zÀ-ÖØ-öø-ÿ0-9._@-])('+esc(first)+'\\s+'+esc(last)+')(?=$|[^A-Za-zÀ-ÖØ-öø-ÿ0-9._@-])','gi');
+        for (const m of head.matchAll(re)) spans.push({start:m.index+m[1].length,end:m.index+m[0].length});
+    }
+    if (!spans.length) return null;
+    const surnames = new Set();
+    for (const [,last] of names) {
+        const words = last.split(/\s+/).filter(Boolean);
+        for (let i=0;i<words.length;i++) for (let j=i+1;j<=words.length;j++) surnames.add(words.slice(i,j).join(' '));
+    }
+    const email = field('txtEmail','txtEmailDataEntry').toLowerCase();
+    const stateChoices = [...new Set([...Object.keys(STATE_MAP), ...Object.values(STATE_MAP)])]
+        .sort((a,b)=>b.length-a.length).map(esc).join('|');
+    const valid = [];
+    for (const surname of surnames) {
+        if (!surname || !learnedCityCollidesWithApplicantLastName(surname)) continue;
+        const re = new RegExp('(^|[^A-Za-zÀ-ÖØ-öø-ÿ0-9._@-])('+esc(surname)+')\\s*,\\s*('+stateChoices+')(?=$|[^A-Za-z0-9._@-])','gi');
+        for (const m of head.matchAll(re)) {
+            const start=m.index+m[1].length, end=m.index+m[0].length;
+            // Do not reuse the surname inside ANY complete applicant-name occurrence.
+            if (spans.some(n=>n.start<end && n.end>start)) continue;
+            const preceding=spans.filter(n=>n.end<=start && start-n.end<=120).sort((a,b)=>b.end-a.end)[0];
+            if (!preceding) continue;
+            const gap=head.slice(preceding.end,start);
+            // Require a genuine contact separator, not intervening resume prose.
+            if (!/^(?:[\s|•·,;:–—/📍-]|\b(?:location|city|address)\s*:)*$/iu.test(gap)) continue;
+            if (!gap.length) continue;
+            const nearby=head.slice(Math.max(0,preceding.start-100),Math.min(head.length,end+220));
+            const ownEmail = email.includes('@') && nearby.toLowerCase().includes(email);
+            const contactPhone = /(?:^|[^\d])(?:\+?1[\s.-]*)?\(?[2-9]\d{2}\)?[\s.-]*[2-9]\d{2}[\s.-]*\d{4}(?!\d)/.test(nearby);
+            if (!ownEmail && !contactPhone) continue;
+            const city=normalizeContactDisplayCase(m[2]);
+            const stateToken=m[3].toUpperCase().replace(/\s+/g,' ');
+            const state=STATE_MAP[stateToken] || (Object.values(STATE_MAP).includes(stateToken)?stateToken:'');
+            if (!state) continue;
+            const saved=learnedCitiesLoaded && learnedCitiesCache?.[learnedCityStateKey(city,state)];
+            if (!(saved && saved.deleted!==true && saved.trustedManualCity!==false && saved.city && String(saved.state||'').toUpperCase()===state) && !isUsCityDatabasePair(city,state)) continue;
+            valid.push({city,state,trusted:true,withState:true,explicitHeaderPair:true,surnameHeaderV534:true,index:start});
+        }
+    }
+    const unique = new Map(valid.map(loc=>[learnedCityStateKey(loc.city,loc.state),loc]));
+    if (unique.size!==1) return null;
+    const loc=unique.values().next().value;
+    console.info(`Toolbar CITY v534: separate verified contact location ${loc.city}, ${loc.state}; surname collision allowed.`);
+    return loc;
+}
+
 function getLearnedCityAtEnd(segment, state) {
     if (!learnedCitiesLoaded) return "";
     const normalizedSegment = normalizeLearnedCity(segment);
@@ -9900,6 +9987,8 @@ function findTrustedLearnedCityInHeader(text) {
 
     const ocrAddress = frt7OcrNorthBrunswickHeader(text);
     if (ocrAddress) return ocrAddress;
+    const surnameHeaderV534 = frt7DistinctSurnameHeaderLocationV534(text);
+    if (surnameHeaderV534) return surnameHeaderV534;
     if (!learnedCitiesLoaded || !text) return null;
 
     // v135 REMOTE/HYBRID STATUS PRIORITY:
@@ -10576,6 +10665,8 @@ function findRegionalAliasInHeader(text) {
 
 function extractCityStateFromHeader(text) {
     if (!text) return null;
+    const surnameHeaderV534 = frt7DistinctSurnameHeaderLocationV534(text);
+    if (surnameHeaderV534) return surnameHeaderV534;
 
     // v142: If the TRUE contact header contains a distinctive military-installation
     // alias but no explicit normal U.S. City+State pair, use the installation now.
@@ -10914,6 +11005,8 @@ function frt7HeaderStreetNumberV514(zip) {
 function findExplicitLocationInLiteralRawContact() {
     const raw = String(document.getElementById("txtResumeRaw")?.value || "").trim();
     if (!raw) return null;
+    const surnameHeaderV534 = frt7DistinctSurnameHeaderLocationV534(raw);
+    if (surnameHeaderV534) return surnameHeaderV534;
 
     // v482: Preserve an existing verified contact address when the raw converter
     // drops city apostrophes (Coeur d'Alene -> Coeur dAlene). Compare only the
