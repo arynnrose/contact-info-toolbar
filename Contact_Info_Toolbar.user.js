@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.535
+// @version      9.6.536
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.535";
+    const FRT7_BUILD_ID = "9.6.536";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6667,6 +6667,8 @@ function fillNameFieldsWithLoadRetries() {
         } catch (_) {}
         const raw = String(document.getElementById('txtResumeRaw')?.value || '');
         if (raw.trim()) sources.push(raw);
+        const alt = getWordContactTextBoxAltV273();
+        if (alt && !sources.includes(alt)) sources.push(alt);
         return sources;
     }
     function frt7HeaderEmailTextV533(source) {
@@ -6728,7 +6730,7 @@ function fillNameFieldsWithLoadRetries() {
         if (!first || !last || !isUsableTenDigitPhone(phone)) return null;
         const names = [...new Set([first, last, ...last.split(/[\s\-']+/)]
             .map(v => v.toLowerCase().replace(/[^a-z]/g,''))
-            .filter(v => v.length >= 4))];
+            .filter(v => v.length >= 3))];
         if (!names.length) return null;
         const city = field('txtCityDataEntry','txtCity').toLowerCase();
         const state = field('txtStateDataEntry','txtState').toLowerCase();
@@ -6742,7 +6744,11 @@ function fillNameFieldsWithLoadRetries() {
             const header = frt7HeaderEmailTextV533(source).replace(/[\u00a0\u2007\u202f]/g,' ');
             const fields = header.split('|');
             for (let i=1; i<fields.length; i++) {
-                const m = gap.exec(fields[i]);
+                // v536: This known resume metadata label is not part of the email.
+                // Strip only the labeled relocation suffix; other trailing prose
+                // still fails the isolated-field requirement.
+                const fieldText = fields[i].replace(/\s+Willing\s+to\s+relocate\s*:[\s\S]*$/i, '');
+                const m = gap.exec(fieldText);
                 if (!m) continue;
                 const previous = fields[i-1].trim();
                 if (!/^(?:\+?1[ \t.-]*)?\(?\d{3}\)?[ \t.-]*\d{3}[ \t.-]*\d{4}$/.test(previous) ||
@@ -6761,7 +6767,7 @@ function fillNameFieldsWithLoadRetries() {
                 if (isObviousOcrEmailDomainIssue(address) || sanitizeEmail(address) !== address) continue;
                 candidates.add(address);
                 tails.add(right + '@' + m[4].toLowerCase() + '.com');
-                fields[i] = m[1] + address + m[5];
+                fields[i] = m[1] + address + m[5] + fields[i].slice(fieldText.length);
             }
             normalizedHeaders.push(fields.join('|'));
         }
@@ -6771,8 +6777,53 @@ function fillNameFieldsWithLoadRetries() {
         const ambiguous = candidates.size !== 1 || [...intact].some(v => !candidates.has(v));
         return { address: ambiguous ? '' : [...candidates][0], ambiguous, tails };
     }
+    // v536: An existing real email that matches a whitespace-split resume
+    // address is stronger evidence than any newly extracted trailing fragment.
+    // Match the existing address character-for-character with bounded whitespace
+    // only, never insert letters, change domains, or join across punctuation.
+    function frt7ExactExistingEmailGapV536(sources, existing) {
+        const address = String(existing || '').trim().toLowerCase();
+        if (address.length > 254 || !/^[a-z0-9._%+\-]{1,64}@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}$/.test(address) ||
+            /^\.|\.\.|\.@/.test(address) || /@noemail\.com$/.test(address) ||
+            isAzulmailEmail(address) || isIndeedEmailRelay(address) || isObviousOcrEmailDomainIssue(address)) return null;
+        // Escape each literal character; permit whitespace between characters
+        // but require a real address boundary on BOTH sides of the whole match.
+        const escape = c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const pattern = [...address].map(escape).join('[\\s\\u00a0\\u2007\\u202f]{0,8}');
+        const re = new RegExp('(^|[^a-z0-9._%+\\-@])(' + pattern + ')(?=$|[^a-z0-9.\\-@]|\\.(?![a-z0-9]))','gi');
+        const tails = new Set();
+        let found = false;
+        for (const source of sources) {
+            const header = frt7HeaderEmailTextV533(source);
+            for (const m of header.matchAll(re)) {
+                const raw = m[2];
+                if (!/\s/.test(raw) || raw.replace(/\s/g,'').toLowerCase() !== address) continue;
+                const localParts = raw.split('@')[0].trim().split(/\s+/);
+                if (frt7GapHasContactDigits(localParts)) continue;
+                // Do not validate an existing value that the existing shared
+                // contact-boundary/sanitizer protections identify as contaminated.
+                if (sanitizeEmail(address) !== address) continue;
+                found = true;
+                const tail = raw.trim().split(/\s+/).pop().toLowerCase();
+                if (tail !== address && /^[a-z0-9._%+\-]+@[a-z0-9.-]+\.[a-z]{2,24}$/.test(tail)) tails.add(tail);
+            }
+        }
+        return found ? { address, ambiguous: false, tails, exactExisting: true } : null;
+    }
     function frt7EmailGapDecisionV535(sources) {
-        const decision = frt7NameAnchoredEmailGapV535(sources);
+        const input = document.getElementById('txtEmail');
+        const existing = String(input?.value || '').trim().toLowerCase();
+        const key = getManualContactApplicantKey();
+        let decision = frt7ExactExistingEmailGapV536(sources, existing);
+        // A site repaint may restore only the suffix after we confirmed the
+        // complete address. Retain the proof only for this applicant and only
+        // when the live value is a known truncated tail; trusted edits win.
+        const prior = frt7EmailGapStatusV535;
+        if (!decision && key && prior?.key === key && prior.exactExisting &&
+            prior.tails.has(existing) && input && !isManualContactLocked('email', input)) {
+            decision = frt7ExactExistingEmailGapV536(sources, prior.address);
+        }
+        if (!decision) decision = frt7NameAnchoredEmailGapV535(sources);
         frt7EmailGapStatusV535 = decision ? { ...decision, key: getManualContactApplicantKey() } : null;
         return decision;
     }
@@ -6800,15 +6851,9 @@ function fillNameFieldsWithLoadRetries() {
     }
     function fillEmailField() {
         console.info(`Toolbar EMAIL v530: confirmed-contact boundary protection active (build ${FRT7_BUILD_ID}).`);
-        const email = frt7RemoveContactPhoneFromEmail(frt7ResumeEmailForContact());
         const emailInput = document.querySelector("#txtEmail");
         if (!emailInput) {
             console.warn("Toolbar: email field not found.");
-            return false;
-        }
-
-        if (!email && !frt7IsFbsplSource() && !/@noemail\.com$/i.test(String(emailInput.value || "").trim())) {
-            console.warn("Toolbar: no email found.");
             return false;
         }
 
@@ -6830,10 +6875,18 @@ function fillNameFieldsWithLoadRetries() {
                     return false;
                 }
                 runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
-                console.info(`Toolbar EMAIL v535: recovered isolated name-anchored email gap: "${actual}" -> "${confirmed}".`);
+                console.info(`Toolbar EMAIL ${anchoredGap.exactExisting ? 'v536: restored verified complete email after repaint' : 'v535: recovered isolated name-anchored email gap'}: "${actual}" -> "${confirmed}".`);
+            } else if (anchoredGap.exactExisting) {
+                console.info('Toolbar EMAIL v536: preserved existing exact whitespace-split resume email.');
             }
             frt7FbsplEmailStatus();
             return true;
+        }
+
+        const email = frt7RemoveContactPhoneFromEmail(frt7ResumeEmailForContact());
+        if (!email && !frt7IsFbsplSource() && !/@noemail\.com$/i.test(String(emailInput.value || "").trim())) {
+            console.warn("Toolbar: no email found.");
+            return false;
         }
 
         // v525: Repair placeholder-backed gaps before accepting a trailing fragment.
@@ -7659,6 +7712,7 @@ function fillNameFieldsWithLoadRetries() {
                     const input = document.querySelector("#txtEmail");
                     const gapNow = frt7EmailGapDecisionV535(frt7HeaderEmailSourcesV533());
                     if (gapNow?.ambiguous) return;
+                    if (gapNow) frt7FbsplEmailStatus();
                     const expectedNow = gapNow?.address || sanitizeEmail(frt7RemoveContactPhoneFromEmail((frt7ResumeEmailForContact() || (frt7IsFbsplSource() ? frt7FbsplHeaderEmail() : null) || "")));
                     if (!input || !expectedNow ||
                         String(input.value || "").trim().toLowerCase() === expectedNow.toLowerCase()) return;
@@ -7743,6 +7797,10 @@ function fillNameFieldsWithLoadRetries() {
             }
 
             if (current.toLowerCase() === expected) {
+                if (anchoredGap) {
+                    if (anchoredGap.exactExisting) console.info('Toolbar EMAIL v536: preserved existing exact whitespace-split resume email.');
+                    frt7FbsplEmailStatus();
+                }
                 return finish(startingSignature || getCurrentApplicantSignature(), true);
             }
 
