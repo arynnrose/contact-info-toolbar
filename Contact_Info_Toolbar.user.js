@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.536
+// @version      9.6.537
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.536";
+    const FRT7_BUILD_ID = "9.6.537";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6685,38 +6685,60 @@ function fillNameFieldsWithLoadRetries() {
         }
         return exact;
     }
+    // v537: Only explicitly labeled, intact addresses in the bounded contact
+    // header qualify for label priority. Never join words or invent characters.
+    function frt7LabeledHeaderEmailsV537(sources) {
+        const labeled = new Set();
+        const re = /\b(?:e[ -]?mail(?:\s+address)?)\s*:\s*([a-z0-9._%+\-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24})(?=$|[^a-z0-9.\-@]|\.(?![a-z0-9]))/gi;
+        for (const source of sources) {
+            for (const m of frt7HeaderEmailTextV533(source).matchAll(re)) {
+                const address = m[1].toLowerCase();
+                // Ignore malformed raw extraction artifacts; the rendered
+                // intact label can still establish the actual address.
+                if (sanitizeEmail(address) === address && !isObviousOcrEmailDomainIssue(address)) labeled.add(address);
+            }
+        }
+        return labeled;
+    }
     function frt7ResolveHeaderEmailConflictV533(candidates, sources, existing) {
         if (candidates.size < 2) return null;
         const current = String(existing || '').trim().toLowerCase();
-        // An existing exact resume address wins even if a different address
-        // matches the name better. Do not mistake a substring for a full address.
-        if (current && /^[a-z0-9._%+\-]+@[a-z0-9.-]+\.[a-z]{2,24}$/i.test(current)) {
-            const escaped = current.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const present = new RegExp('(^|[^a-z0-9._%+\\-@])' + escaped + '(?=$|[^a-z0-9.\\-@]|\\.(?![a-z0-9]))', 'i');
-            if (sources.some(source => present.test(source))) return current;
-        }
+        const intact = frt7IntactHeaderEmailsV533(sources);
+        const labeled = frt7LabeledHeaderEmailsV537(sources);
+        // Preserve an existing complete address only if it is actually one of
+        // the intact header candidates (not merely found later in resume prose).
+        if (candidates.has(current) && intact.has(current)) return current;
         const first = String(document.getElementById('txtFirstNameDataEntry')?.value || document.getElementById('txtFirstName')?.value || '').trim();
         const last = String(document.getElementById('txtLastNameDataEntry')?.value || document.getElementById('txtLastName')?.value || '').trim();
         if (!first || !last || !isAutoNameConfirmed({ first, last })) return null;
         const fold = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
         const f = fold(first), l = fold(last);
         if (f.length < 2 || l.length < 2 || f.length + l.length < 6 || f === l) return null;
-        // Whole local-part structure, not arbitrary substring matches. Permit
-        // separators, a single middle initial, and ordinary numeric affixes.
-        const pattern = new RegExp('^\\d*(?:' + f + '\\d*[a-z]?\\d*' + l + '|' + l + '\\d*[a-z]?\\d*' + f + ')\\d*$');
-        const matches = [...candidates].filter(address => pattern.test(address.split('@')[0].replace(/[._+\-]/g, '')));
-        if (matches.length !== 1) return null;
-        const proposed = matches[0];
-        // Conflict resolution must not rely on any reconstructed or modified
-        // email, and must never carry a verified ZIP/phone fragment into it.
-        if (!frt7IntactHeaderEmailsV533(sources).has(proposed) || sanitizeEmail(proposed) !== proposed ||
-            frt7ContactEmailBoundary(proposed, current) !== proposed || isObviousOcrEmailDomainIssue(proposed)) return null;
+        // Match complete username structures only. Full name + initial (either
+        // order) is valid evidence; require at least three letters in that name.
+        const forms = [f + '\\d*[a-z]?\\d*' + l, l + '\\d*[a-z]?\\d*' + f];
+        if (l.length >= 3) forms.push(f[0] + '\\d*' + l, l + '\\d*' + f[0]);
+        if (f.length >= 3) forms.push(l[0] + '\\d*' + f, f + '\\d*' + l[0]);
+        const pattern = new RegExp('^\\d*(?:' + forms.join('|') + ')\\d*$');
         const zip = String(document.getElementById('txtZipDataEntry')?.value || document.getElementById('txtZip')?.value || '').match(/^\d{5}/)?.[0] || '';
         const phone = String(document.getElementById('txtPhoneDataEntry')?.value || document.getElementById('txtPhone')?.value || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
-        const numbers = proposed.split('@')[0].match(/\d+/g) || [];
         const blocked = [zip !== '00100' ? zip : '', ...(phone.length === 10 ? [phone, phone.slice(0,3), phone.slice(3,6), phone.slice(3), phone.slice(6)] : [])].filter(Boolean);
-        if (numbers.some(number => blocked.some(part => number.includes(part)))) return null;
-        return proposed;
+        const matches = [...candidates].filter(proposed => {
+            if (!pattern.test(proposed.split('@')[0].replace(/[._+\-]/g, ''))) return false;
+            if (!intact.has(proposed) || sanitizeEmail(proposed) !== proposed ||
+                frt7ContactEmailBoundary(proposed, current) !== proposed || isObviousOcrEmailDomainIssue(proposed)) return false;
+            const numbers = proposed.split('@')[0].match(/\d+/g) || [];
+            return !numbers.some(number => blocked.some(part => number.includes(part)));
+        });
+        const labeledMatches = matches.filter(address => labeled.has(address));
+        // More than one explicitly labeled address is a genuine ambiguity.
+        // Do not use a name match to override contradictory contact labels.
+        if (labeled.size > 1) return null;
+        if (labeledMatches.length === 1) return labeledMatches[0];
+        // A conflicting explicit label without name corroboration is not safe
+        // to override with an unlabeled candidate just because its name fits.
+        if (labeled.size && !labeledMatches.length) return null;
+        return matches.length === 1 ? matches[0] : null;
     }
     // v535: A complete name followed by more username letters may precede a
     // PDF whitespace gap (desireesuz anne.m). Require an isolated email field
@@ -6848,6 +6870,61 @@ function fillNameFieldsWithLoadRetries() {
             return true;
         }
         return false;
+    }
+    // v537: Shared v504 candidate collection for both write and retry verification.
+    function frt7CollectHeaderEmailCandidatesV537(headerSources, existing) {
+            const candidates = new Set();
+            for (const source of headerSources) {
+                let header = frt7HeaderEmailTextV533(source);
+                // v523: Restore isolated pipe-delimited PDF email repair BEFORE
+                // v504 can accept only the trailing fragment. Require a complete
+                // contact field and either proxy-prefix evidence or a phone field.
+                if (frt7IsFbsplSource()) {
+                    const original = String(existing || '').trim().toLowerCase();
+                    const proxyLocal = isAzulmailEmail(original) ? original.split('@')[0] : '';
+                    header = header.replace(/[\u00a0\u2007\u202f]/g, ' ').replace(
+                        /\|([ \t]*)([a-z][a-z0-9._%+\-]*)[ \t]([a-z0-9._%+\-]+@(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com)(?=[ \t]*(?:\||$)|[ \t]{2,})/gi,
+                        (whole, padding, left, right, offset, text) => {
+                            const joined = (left + right).toLowerCase();
+                            const local = joined.split('@')[0];
+                            const previous = text.slice(0, offset).split('|').pop().trim();
+                            const phone = /^(?:\+?1[ \t.-]*)?\(?\d{3}\)?[ \t.-]*\d{3}[ \t.-]*\d{4}$/.test(previous);
+                            if (/^(?:email|e-mail|mail|contact|phone|profile)$/i.test(left)) return whole;
+                            if (frt7GapHasContactDigits([left, right.split('@')[0]])) return whole;
+                            if (!(proxyLocal.startsWith(local) || (!proxyLocal && phone))) return whole;
+                            if (isObviousOcrEmailDomainIssue(joined)) return whole;
+                            console.info(`Toolbar EMAIL v523: recovered isolated header email gap: "${joined}".`);
+                            return '|' + padding + joined;
+                        });
+                }
+                // v521: Repair a single digit-to-digit PDF gap only when the
+                // local part already contains the applicant's first name or surname.
+                // Normalize before collecting intact candidates so the trailing
+                // numeric fragment cannot be mistaken for a separate email.
+                if (frt7IsFbsplSource()) {
+                    const surname = String(document.getElementById('txtLastNameDataEntry')?.value ||
+                        document.getElementById('txtLastName')?.value || '').trim().toLowerCase();
+                    const firstName = String(document.getElementById('txtFirstNameDataEntry')?.value ||
+                        document.getElementById('txtFirstName')?.value || '').trim().toLowerCase();
+                    const verifiedNames = [firstName, surname].filter(name => /^[a-z]{4,}$/.test(name));
+                    header = header.replace(/[\u00a0\u2007\u202f]/g, ' ').replace(
+                        /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*\d)[ \t](\d[a-z0-9._%+\-]*@(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com)(?=$|[^a-z0-9.\-])/gi,
+                        (whole, boundary, left, right) => {
+                            if (frt7GapHasContactDigits([left, right.split('@')[0]])) return whole;
+                            if (!verifiedNames.some(name => left.toLowerCase().includes(name))) return whole;
+                            const repaired = (left + right).toLowerCase();
+                            console.info(`Toolbar EMAIL v521: recovered surname-matching numeric gap: "${repaired}".`);
+                            return boundary + repaired;
+                        });
+                }
+                const regex = /(^|[^A-Z0-9._%+\-@])([A-Z0-9._%+\-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.(?:com|net|org|edu|gov|mil|int|info|biz|io|us|me|co|app|dev|ai|ca|uk|co\.uk|org\.uk))(?=$|[^A-Z0-9.\-])/gi;
+                for (const match of header.matchAll(regex)) {
+                    const value = sanitizeEmail(match[2]);
+                    if (!/^\./.test(value) && /^[a-z0-9._%+\-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}$/i.test(value) &&
+                        !isObviousOcrEmailDomainIssue(value)) candidates.add(value.toLowerCase());
+                }
+            }
+        return candidates;
     }
     function fillEmailField() {
         console.info(`Toolbar EMAIL v530: confirmed-contact boundary protection active (build ${FRT7_BUILD_ID}).`);
@@ -7007,57 +7084,7 @@ function fillNameFieldsWithLoadRetries() {
         // Never join separated tokens or guess a provider. Conflicts are no-touch.
         {
             const headerSources = frt7HeaderEmailSourcesV533();
-            const candidates = new Set();
-            for (const source of headerSources) {
-                let header = frt7HeaderEmailTextV533(source);
-                // v523: Restore isolated pipe-delimited PDF email repair BEFORE
-                // v504 can accept only the trailing fragment. Require a complete
-                // contact field and either proxy-prefix evidence or a phone field.
-                if (frt7IsFbsplSource()) {
-                    const original = String(emailInput.value || '').trim().toLowerCase();
-                    const proxyLocal = isAzulmailEmail(original) ? original.split('@')[0] : '';
-                    header = header.replace(/[\u00a0\u2007\u202f]/g, ' ').replace(
-                        /\|([ \t]*)([a-z][a-z0-9._%+\-]*)[ \t]([a-z0-9._%+\-]+@(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com)(?=[ \t]*(?:\||$)|[ \t]{2,})/gi,
-                        (whole, padding, left, right, offset, text) => {
-                            const joined = (left + right).toLowerCase();
-                            const local = joined.split('@')[0];
-                            const previous = text.slice(0, offset).split('|').pop().trim();
-                            const phone = /^(?:\+?1[ \t.-]*)?\(?\d{3}\)?[ \t.-]*\d{3}[ \t.-]*\d{4}$/.test(previous);
-                            if (/^(?:email|e-mail|mail|contact|phone|profile)$/i.test(left)) return whole;
-                            if (frt7GapHasContactDigits([left, right.split('@')[0]])) return whole;
-                            if (!(proxyLocal.startsWith(local) || (!proxyLocal && phone))) return whole;
-                            if (isObviousOcrEmailDomainIssue(joined)) return whole;
-                            console.info(`Toolbar EMAIL v523: recovered isolated header email gap: "${joined}".`);
-                            return '|' + padding + joined;
-                        });
-                }
-                // v521: Repair a single digit-to-digit PDF gap only when the
-                // local part already contains the applicant's first name or surname.
-                // Normalize before collecting intact candidates so the trailing
-                // numeric fragment cannot be mistaken for a separate email.
-                if (frt7IsFbsplSource()) {
-                    const surname = String(document.getElementById('txtLastNameDataEntry')?.value ||
-                        document.getElementById('txtLastName')?.value || '').trim().toLowerCase();
-                    const firstName = String(document.getElementById('txtFirstNameDataEntry')?.value ||
-                        document.getElementById('txtFirstName')?.value || '').trim().toLowerCase();
-                    const verifiedNames = [firstName, surname].filter(name => /^[a-z]{4,}$/.test(name));
-                    header = header.replace(/[\u00a0\u2007\u202f]/g, ' ').replace(
-                        /(^|[^a-z0-9._%+\-@])([a-z][a-z0-9._%+\-]*\d)[ \t](\d[a-z0-9._%+\-]*@(?:gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com)(?=$|[^a-z0-9.\-])/gi,
-                        (whole, boundary, left, right) => {
-                            if (frt7GapHasContactDigits([left, right.split('@')[0]])) return whole;
-                            if (!verifiedNames.some(name => left.toLowerCase().includes(name))) return whole;
-                            const repaired = (left + right).toLowerCase();
-                            console.info(`Toolbar EMAIL v521: recovered surname-matching numeric gap: "${repaired}".`);
-                            return boundary + repaired;
-                        });
-                }
-                const regex = /(^|[^A-Z0-9._%+\-@])([A-Z0-9._%+\-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.(?:com|net|org|edu|gov|mil|int|info|biz|io|us|me|co|app|dev|ai|ca|uk|co\.uk|org\.uk))(?=$|[^A-Z0-9.\-])/gi;
-                for (const match of header.matchAll(regex)) {
-                    const value = sanitizeEmail(match[2]);
-                    if (!/^\./.test(value) && /^[a-z0-9._%+\-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}$/i.test(value) &&
-                        !isObviousOcrEmailDomainIssue(value)) candidates.add(value.toLowerCase());
-                }
-            }
+            const candidates = frt7CollectHeaderEmailCandidatesV537(headerSources, emailInput.value);
             if (candidates.size === 1) {
                 const existing = String(emailInput.value || '').trim();
                 const proposed = [...candidates][0];
@@ -7077,17 +7104,17 @@ function fillNameFieldsWithLoadRetries() {
                 const existing = String(emailInput.value || '').trim();
                 const selected = frt7ResolveHeaderEmailConflictV533(candidates, headerSources, existing);
                 if (selected && existing.toLowerCase() === selected) {
-                    console.info('Toolbar EMAIL v533: preserved existing exact resume email among multiple addresses.');
+                    console.info('Toolbar EMAIL v537: preserved existing exact resume email among multiple addresses.');
                     return true;
                 }
                 if (selected && !isManualContactLocked('email', emailInput) &&
                     !shouldBlockProtectedEmailChange(existing, selected)) {
                     runInternalEmailWrite(() => { emailInput.value = frt7ContactEmailBoundary(selected, emailInput.value); triggerEvents(emailInput); });
                     frt7FbsplEmailStatus();
-                    console.info(`Toolbar EMAIL v533: selected unique confirmed-name header email: "${existing}" -> "${selected}".`);
+                    console.info(`Toolbar EMAIL v537: selected confirmed-name/initial header email: "${existing}" -> "${selected}".`);
                     return true;
                 }
-                console.warn('Toolbar EMAIL v533: conflicting header emails unresolved or protected; preserving existing contact.');
+                console.warn(`Toolbar EMAIL v537: conflicting header emails unresolved or protected; preserving existing contact. Candidates=${JSON.stringify([...candidates])}; labeled=${JSON.stringify([...frt7LabeledHeaderEmailsV537(headerSources)])}; selected=${JSON.stringify(selected)}.`);
                 return false;
             }
         }
@@ -7765,7 +7792,10 @@ function fillNameFieldsWithLoadRetries() {
                 frt7FbsplEmailStatus();
                 return finish(startingSignature || getCurrentApplicantSignature());
             }
-            const rawEmail = anchoredGap?.address || frt7ResumeEmailForContact() ||
+            const headerSources = frt7HeaderEmailSourcesV533();
+            const headerCandidates = anchoredGap ? new Set() : frt7CollectHeaderEmailCandidatesV537(headerSources, current);
+            const conflictChoice = anchoredGap ? null : frt7ResolveHeaderEmailConflictV533(headerCandidates, headerSources, current);
+            const rawEmail = anchoredGap?.address || conflictChoice || frt7ResumeEmailForContact() ||
                 (frt7IsFbsplSource() ? frt7FbsplHeaderEmail() : null);
             if (!rawText.trim() || !rawEmail) {
                 if (attemptIndex < retryDelays.length - 1) {
@@ -7785,9 +7815,6 @@ function fillNameFieldsWithLoadRetries() {
             // v533: The generic extractor can return a different header address
             // from the protected Email button. Verify against the same conflict
             // decision instead of retrying a successful name-based correction.
-            const headerSources = frt7HeaderEmailSourcesV533();
-            const intactHeaderEmails = frt7IntactHeaderEmailsV533(headerSources);
-            const conflictChoice = anchoredGap ? null : frt7ResolveHeaderEmailConflictV533(intactHeaderEmails, headerSources, current);
             const expected = anchoredGap?.address || conflictChoice || String(sanitizeEmail(frt7RemoveContactPhoneFromEmail(rawEmail)) || "").trim().toLowerCase();
             if (!expected) return finish();
 
@@ -7796,7 +7823,7 @@ function fillNameFieldsWithLoadRetries() {
                 return finish(startingSignature || getCurrentApplicantSignature());
             }
 
-            if (current.toLowerCase() === expected) {
+            if (current.toLowerCase() === expected && (headerCandidates.size < 2 || conflictChoice)) {
                 if (anchoredGap) {
                     if (anchoredGap.exactExisting) console.info('Toolbar EMAIL v536: preserved existing exact whitespace-split resume email.');
                     frt7FbsplEmailStatus();
