@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.538
+// @version      9.6.539
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.538";
+    const FRT7_BUILD_ID = "9.6.539";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6886,11 +6886,57 @@ function fillNameFieldsWithLoadRetries() {
         const ambiguous = rejected || candidates.size !== 1 || [...intact].some(v => !candidates.has(v));
         return { address: ambiguous ? '' : [...candidates][0], ambiguous, tails, structured: true };
     }
+    // v539: Continuous contact header: verified phone, then two email fragments.
+    // A phone boundary alone is insufficient; require existing username evidence.
+    function frt7PhoneHeaderGapV539(sources, existing) {
+        if (!frt7IsFbsplSource()) return null;
+        const field = (...ids) => ids.map(id => String(document.getElementById(id)?.value || '').trim()).find(Boolean) || '';
+        const phone = field('txtPhoneDataEntry','txtPhone').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'');
+        if (!isUsableTenDigitPhone(phone)) return null;
+        const city = field('txtCityDataEntry','txtCity').toLowerCase();
+        const state = field('txtStateDataEntry','txtState').toLowerCase();
+        const zip = field('txtZipDataEntry','txtZip').match(/^\d{5}/)?.[0] || '';
+        const compact = v => v.toLowerCase().replace(/[^a-z0-9]/g,'');
+        const words = [city,state,...city.split(/\s+/)].map(compact).filter(Boolean);
+        const numbers = [zip,phone,phone.slice(0,3),phone.slice(3,6),phone.slice(3),phone.slice(6)].filter(Boolean);
+        const labels = /^(?:e-?mail|mail|contact|phone|profile|address|resume|name|mobile|cell|tel|telephone|website|linkedin)$/i;
+        const re = /(?:^|[^\d\w])((?:\+?1[ .-]*)?\(?\d{3}\)?[ .-]*\d{3}[ .-]*\d{4})[ \t\r\n]{1,8}([a-z0-9._%+\-]+)[ \t\r\n]([a-z0-9._%+\-]+)@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com(?=$|[\s|;,)]|\.(?![a-z0-9]))/gi;
+        const candidates = new Set(), tails = new Set(), normalized = [];
+        let rejected = false;
+        const [oldLocal,oldDomain] = String(existing || '').toLowerCase().split('@');
+        for (const source of sources) {
+            let header = frt7HeaderEmailTextV533(source).replace(/[\u00a0\u2007\u202f]/g,' ');
+            header = header.replace(re, (whole, number, l, r, provider, offset) => {
+                if (offset > 300 || number.replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'') !== phone) return whole;
+                const left = l.toLowerCase(), right = r.toLowerCase(), local = left + right;
+                const domain = provider.toLowerCase() + '.com', address = local + '@' + domain;
+                if (labels.test(left)) return whole; // ordinary labeled intact email
+                tails.add(right + '@' + domain);
+                let shared = 0;
+                while (shared < left.length && shared < oldLocal.length && left[shared] === oldLocal[shared]) shared++;
+                const corroborated = oldDomain === domain && shared >= 6 && shared >= Math.ceil(left.length * .85) && shared >= Math.ceil(oldLocal.length * .65);
+                const fragments = [left,right].flatMap(v => [compact(v), ...v.split(/[._%+\-]/)]);
+                if (!corroborated || labels.test(right) || local.length > 64 || !/[a-z]/.test(local) || /^\.|\.$|\.\./.test(local) ||
+                    fragments.some(v => words.includes(v)) || (compact(city).length >= 4 && compact(local).includes(compact(city))) ||
+                    (local.match(/\d+/g) || []).some(v => numbers.some(n => v.includes(n))) || frt7GapHasContactDigits([left,right]) ||
+                    isObviousOcrEmailDomainIssue(address) || sanitizeEmail(address) !== address) {
+                    rejected = true; return whole;
+                }
+                candidates.add(address);
+                return whole.slice(0, whole.length - (l.length + 1 + r.length + 1 + provider.length + 4)) + address;
+            });
+            normalized.push(header);
+        }
+        if (!candidates.size && !rejected) return null;
+        const intact = frt7IntactHeaderEmailsV533(normalized);
+        const ambiguous = rejected || candidates.size !== 1 || [...intact].some(v => !candidates.has(v));
+        return {address: ambiguous ? '' : [...candidates][0], ambiguous, tails, phoneHeader: true};
+    }
     function frt7EmailGapDecisionV535(sources) {
         const input = document.getElementById('txtEmail');
         const existing = String(input?.value || '').trim().toLowerCase();
         const key = getManualContactApplicantKey();
-        let decision = frt7StructuredHeaderGapV538(sources) || frt7ExactExistingEmailGapV536(sources, existing);
+        let decision = frt7StructuredHeaderGapV538(sources) || frt7PhoneHeaderGapV539(sources, existing) || frt7ExactExistingEmailGapV536(sources, existing);
         // A site repaint may restore only the suffix after we confirmed the
         // complete address. Retain the proof only for this applicant and only
         // when the live value is a known truncated tail; trusted edits win.
@@ -6916,7 +6962,7 @@ function fillNameFieldsWithLoadRetries() {
             if (status.style.color !== 'rgb(0, 170, 0)') status.style.color = 'rgb(0, 170, 0)';
             return true;
         }
-        if (decision.tails.has(current)) {
+        if (decision.tails.has(current) || (decision.phoneHeader && decision.ambiguous)) {
             const message = 'Incomplete resume email — check address.';
             if (status.textContent !== message) status.textContent = message;
             if (status.hasAttribute('data-frt428-verified')) status.removeAttribute('data-frt428-verified');
@@ -7006,7 +7052,7 @@ function fillNameFieldsWithLoadRetries() {
                     return false;
                 }
                 runInternalEmailWrite(() => { emailInput.value = confirmed; triggerEvents(emailInput); });
-                console.info(`Toolbar EMAIL ${anchoredGap.structured ? 'v538: recovered isolated contact-header email gap' : anchoredGap.exactExisting ? 'v536: restored verified complete email after repaint' : 'v535: recovered isolated name-anchored email gap'}: "${actual}" -> "${confirmed}".`);
+                console.info(`Toolbar EMAIL ${anchoredGap.phoneHeader ? 'v539: recovered corroborated phone-header email gap' : anchoredGap.structured ? 'v538: recovered isolated contact-header email gap' : anchoredGap.exactExisting ? 'v536: restored verified complete email after repaint' : 'v535: recovered isolated name-anchored email gap'}: "${actual}" -> "${confirmed}".`);
             } else if (anchoredGap.exactExisting) {
                 console.info('Toolbar EMAIL v536: preserved existing exact whitespace-split resume email.');
             }
