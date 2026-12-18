@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.539
+// @version      9.6.540
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.539";
+    const FRT7_BUILD_ID = "9.6.540";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -2465,6 +2465,13 @@ function isUsableTenDigitPhone(digits) {
 
         let best = -1;
         let m;
+
+        // v540: PDF typography may split every letter of a section heading.
+        // Keep original offsets and only match complete uppercase heading words.
+        const spacedHeadingRe = /\b(?:E\s+D\s+U\s+C\s+A\s+T\s+I\s+O\s+N|E\s+X\s+P\s+E\s+R\s+I\s+E\s+N\s+C\s+E|S\s+U\s+M\s+M\s+A\s+R\s+Y|O\s+B\s+J\s+E\s+C\s+T\s+I\s+V\s+E|S\s+K\s+I\s+L\s+L\s+S|Q\s+U\s+A\s+L\s+I\s+F\s+I\s+C\s+A\s+T\s+I\s+O\s+N\s+S|C\s+E\s+R\s+T\s+I\s+F\s+I\s+C\s+A\s+T\s+I\s+O\s+N\s+S)\b/g;
+        while ((m = spacedHeadingRe.exec(s))) {
+            if (best < 0 || m.index < best) best = m.index;
+        }
 
         while ((m = phraseRe.exec(s))) {
             if (best < 0 || m.index < best) best = m.index;
@@ -10231,6 +10238,8 @@ function findTrustedLearnedCityInHeader(text) {
         frt7SetAuthoritativeHeaderLocation(coverLetterApplicant, "v361 cover-letter applicant location");
         return coverLetterApplicant;
     }
+    const streetCityV540 = frt7StreetCitySpellingV540();
+    if (streetCityV540) return streetCityV540;
     // v491: An explicitly labeled City: field in the applicant's contact header
     // outranks an employer location appearing later in flattened resume text.
     // Require a real US state and a nearby Phone/Email contact label; never
@@ -11272,7 +11281,7 @@ function frt7HeaderCityTypoV514(header, parsed) {
     if (!parsed?.city || !parsed?.state || !isSafeAutoCity(parsed)) return null;
     const city = normalizeContactDisplayCase(parsed.city);
     const state = String(parsed.state).toUpperCase();
-    if (!/^[A-Za-z]{5,}(?: [A-Za-z]+)*$/.test(city)) return null;
+    if (!/^[A-Za-z]+(?: [A-Za-z]+)*$/.test(city) || city.replace(/ /g,"").length < 5) return null;
     const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const pair = new RegExp("\\b" + esc(city).replace(/\s+/g,"\\s+") + "\\s*,\\s*" + esc(state) + "\\b", "i");
     const m = pair.exec(header);
@@ -11303,7 +11312,52 @@ function frt7HeaderStreetNumberV514(zip) {
     return new RegExp("\\b"+zip+"\\s+(?:[A-Za-z0-9.'-]+\\s+){1,8}(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|ct|court|way|pl|place|ter|terrace)\\b","i").test(head);
 }
 
+// v540: Applicant's actual street address, verified by both contact identifiers,
+// outranks school/employer locations. Repair a unique same-state transposition
+// using the existing city database. Existing ZIP is corroboration of STATE only,
+// not proof of the city; never replace it solely because spelling changed.
+function frt7StreetCitySpellingV540() {
+    if (!usCityDbLoaded) return null;
+    const field = id => String(document.getElementById(id)?.value || "").trim();
+    const currentCity = field("txtCityDataEntry");
+    const state = field("txtStateDataEntry").toUpperCase();
+    const zip = field("txtZipDataEntry");
+    const email = field("txtEmail").toLowerCase();
+    const phone = (field("txtPhoneDataEntry") || field("txtPhone")).replace(/\D/g,"").replace(/^1(?=\d{10}$)/,"");
+    if (!currentCity || !/^[A-Z]{2}$/.test(state) || !email.includes("@") || !isUsableTenDigitPhone(phone)) return null;
+    const raw = field("txtResumeRaw").slice(0, 900);
+    const stop = findTrueResumeSectionStop(raw);
+    const header = raw.slice(0, stop < 0 ? 450 : Math.min(stop,450));
+    if (!header.toLowerCase().includes(email) || !header.replace(/\D/g,"").includes(phone)) return null;
+    const street = /\b\d{1,6}\s+(?:[A-Za-z0-9.'’\-]+\s+){1,7}?(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|boulevard|ct|court|way|pl|place|ter|terrace)\.?\s+([A-Za-z][A-Za-z.'’\-]*(?:\s+[A-Za-z][A-Za-z.'’\-]*){0,3})\s*,\s*([A-Z]{2})\b(?:\s+(\d{5})(?!\d))?/gi;
+    const found = [...header.matchAll(street)];
+    if (found.length !== 1) return null;
+    const m = found[0];
+    if (m[2].toUpperCase() !== state) return null;
+    const printedCity = normalizeContactDisplayCase(m[1]);
+    const parsed = {city:printedCity,state};
+    if (!isSafeAutoCity(parsed)) return null;
+    const currentKey = normalizeLearnedCity(currentCity), printedKey = normalizeLearnedCity(printedCity);
+    if (currentKey !== printedKey && !isSingleTranspositionAway(currentKey,printedKey)) return null;
+    const exact = isUsCityDatabasePair(printedCity,state) || isCurrentCityStateSavedLearnedPair(printedCity,state);
+    const corrected = exact ? null : frt7HeaderCityTypoV514(header,parsed);
+    // When the current and printed spelling differ, only an independently
+    // verified correction to the current city is sufficient evidence.
+    if (currentKey !== printedKey && normalizeLearnedCity(corrected?.city) !== currentKey) return null;
+    const city = corrected?.city || printedCity;
+    // Unresolved misspelling: retain matching original location rather than infer
+    // a school/employer city, but only for a state-consistent existing ZIP.
+    if (!exact && !corrected && !(/^\d{5}$/.test(zip) && frt7StateFromZipV171(zip) === state)) return null;
+    if (m[3] && frt7StateFromZipV171(m[3]) !== state) return null;
+    const keepZip = /^\d{5}$/.test(zip) && frt7StateFromZipV171(zip) === state && (!m[3] || m[3] === zip);
+    if (corrected && currentKey === printedKey) console.info(`Toolbar CITY v540: corrected applicant street city "${printedCity}" -> "${city}", ${state}; retain state-consistent ZIP=${keepZip}.`);
+    return {...parsed, city, trusted:true, withState:true, explicitHeaderPair:true, literalRawContact:true,
+        streetCityV540:true, preserveSpellingZip:keepZip ? zip : ""};
+}
+
 function findExplicitLocationInLiteralRawContact() {
+    const streetCityV540 = frt7StreetCitySpellingV540();
+    if (streetCityV540) return streetCityV540;
     const raw = String(document.getElementById("txtResumeRaw")?.value || "").trim();
     if (!raw) return null;
     const surnameHeaderV534 = frt7DistinctSurnameHeaderLocationV534(raw);
@@ -11671,7 +11725,7 @@ function fillCityOnlyFromResume(options = {}) {
     // a following street number from stealing the contact location before a saved pair
     // such as "Horizon City TX" is considered.
     const v215SavedHeaderCity = options.trustedOnly ? findTrustedLearnedCityInHeader(text) : null;
-    let loc = options.trustedOnly
+    let loc = frt7StreetCitySpellingV540() || (options.trustedOnly
         ? (
             findExplicitRemoteHybridHeaderCity(text) ||
             v215SavedHeaderCity ||
@@ -11680,7 +11734,7 @@ function fillCityOnlyFromResume(options = {}) {
             findUsCityZipInHeaderV171(text) ||
             findRegionalAliasInHeader(text)
         )
-        : (findExplicitLocationInLiteralRawContact() || extractCityStateFromHeader(text));
+        : (findExplicitLocationInLiteralRawContact() || extractCityStateFromHeader(text)));
 
     if (options.trustedOnly && (!loc || !loc.city)) {
         const parsed = extractCityStateFromHeader(text);
@@ -11868,6 +11922,12 @@ function fillCityOnlyFromResume(options = {}) {
                 ? String(loc.zip)
                 : "";
 
+            if (loc.streetCityV540 && loc.preserveSpellingZip &&
+                String(zipInput.value || "").trim() === loc.preserveSpellingZip &&
+                getWebsiteZipStatus() !== "mismatch") {
+                console.info(`Toolbar CITY v540: retained existing ZIP ${loc.preserveSpellingZip} for contact spelling correction.`);
+                return changed || originalCity === normalized;
+            }
             if (explicitCityZip) {
                 writeHeaderZipDirect({ zip: explicitCityZip }, "v173 verified header City, ZIP");
                 commitVerifiedHeaderZipV173(explicitCityZip);
@@ -12169,7 +12229,7 @@ function frt7VerifiedAreaContactHeaderV489() {
     try {
         const raw = String(document.getElementById("txtResumeRaw")?.value || "").replace(/\s+/g, " ").trim();
         if (!raw) return null;
-        const section = raw.search(/\b(?:PROFESSIONAL SUMMARY|WORK EXPERIENCE|PROFESSIONAL EXPERIENCE|EMPLOYMENT HISTORY|EDUCATION|CORE COMPETENCIES)\b/i);
+        const section = findTrueResumeSectionStop(raw);
         const header = raw.slice(0, section >= 0 ? Math.min(section, 1100) : 650);
         const email = String(document.getElementById("txtEmail")?.value || "").trim().toLowerCase();
         const phone = String(document.getElementById("txtPhoneDataEntry")?.value || document.getElementById("txtPhone")?.value || "").replace(/\D/g, "").slice(-10);
@@ -16701,6 +16761,8 @@ document.getElementById("frt7-reset-bg")
             if (verifiedContact) return verifiedContact;
 
             const valid = loc => frt7ValidHeaderCity(loc) ? loc : null;
+            const streetCityV540 = valid(frt7StreetCitySpellingV540());
+            if (streetCityV540) return streetCityV540;
             const ocrAddress = valid(frt7OcrNorthBrunswickHeader(resumeText));
             if (ocrAddress) return ocrAddress;
             const locked = valid(frt7GetAuthoritativeHeaderLocation());
