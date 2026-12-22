@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.540
+// @version      9.6.541
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.540";
+    const FRT7_BUILD_ID = "9.6.541";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6869,6 +6869,9 @@ function fillNameFieldsWithLoadRetries() {
                 const m = gap.exec(fieldText);
                 if (!m) continue;
                 const left = m[1].toLowerCase(), right = m[2].toLowerCase();
+                // v541: A standalone dash is a contact-field separator, not
+                // a broken username fragment. Leave the intact email to normal extraction.
+                if (/^-+$/.test(left)) continue;
                 const local = left + right, domain = m[3].toLowerCase() + '.com';
                 const address = local + '@' + domain;
                 tails.add(right + '@' + domain);
@@ -6917,7 +6920,11 @@ function fillNameFieldsWithLoadRetries() {
                 if (offset > 300 || number.replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'') !== phone) return whole;
                 const left = l.toLowerCase(), right = r.toLowerCase(), local = left + right;
                 const domain = provider.toLowerCase() + '.com', address = local + '@' + domain;
-                if (labels.test(left)) return whole; // ordinary labeled intact email
+                // v541: A standalone dash between phone and intact email is
+                // punctuation, not a username fragment. Do not create a false
+                // ambiguity or join it to the address. Real split tokens still
+                // require all of the original corroboration and safety checks.
+                if (/^-+$/.test(left) || labels.test(left)) return whole;
                 tails.add(right + '@' + domain);
                 let shared = 0;
                 while (shared < left.length && shared < oldLocal.length && left[shared] === oldLocal[shared]) shared++;
