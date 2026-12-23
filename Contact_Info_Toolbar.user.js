@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Contact Info Toolbar AUTO BUTTON IN SETTINGS
 // @namespace    https://manage.wallstjobs.com/
-// @version      9.6.541
+// @version      9.6.542
 // @description  Version 9.6 toolbar with only the Name detection pipeline restored from 9.9.15.
 // @match        *://manage.wallstjobs.com/*
 // @grant        GM_getValue
@@ -838,7 +838,7 @@ function isUsableTenDigitPhone(digits) {
     // the rejected-name database and the older deletion/tombstone keys.
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_KEY = "frt7_rejected_names_permanent_blacklist_v23";
     const REJECTED_AUTO_NAMES_PERMANENT_BLACKLIST_LOCAL_KEY = "frt7_rejected_names_permanent_blacklist_v23_local";
-    const FRT7_BUILD_ID = "9.6.541";
+    const FRT7_BUILD_ID = "9.6.542";
     const AUTO_SOUND_ENABLED_KEY = "frt7_auto_sound_enabled_v244";
     const AUTO_SOUND_TYPE_KEY = "frt7_auto_sound_type_v244";
     const AUTO_SOUND_VOLUME_KEY = "frt7_auto_sound_volume_v244";
@@ -6857,6 +6857,9 @@ function fillNameFieldsWithLoadRetries() {
         const contactWords = [city, state, ...city.split(/\s+/)].map(compact).filter(Boolean);
         const contactNumbers = [zip.slice(0,5), phone, phone.slice(0,3), phone.slice(3,6), phone.slice(3), phone.slice(6)];
         const candidates = new Set(), tails = new Set(), normalized = [];
+        const existing = field('txtEmail').toLowerCase();
+        const areaCode = phone.slice(0,3);
+        const proxyLocal = isAzulmailEmail(existing) ? existing.split('@')[0] : '';
         let rejected = false;
         const gap = /^\s*([a-z0-9._%+\-]+)[ \t]([a-z0-9._%+\-]+)@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|aol|icloud)\.com\s*$/i;
         for (const source of sources) {
@@ -6874,13 +6877,30 @@ function fillNameFieldsWithLoadRetries() {
                 if (/^-+$/.test(left)) continue;
                 const local = left + right, domain = m[3].toLowerCase() + '.com';
                 const address = local + '@' + domain;
+                // v542: In this verified, pipe-delimited contact field only,
+                // an area code can be a legitimate part of an email username.
+                // Require the exact joined username in the site's Azulmail
+                // prefix (or the already-confirmed real address), plus letters
+                // immediately before the intact three-digit run in ONE fragment.
+                // Never exempt a detached numeric token, a split digit run, a
+                // longer phone/ZIP match, or an unrelated proxy username.
+                const areaRun = new RegExp('[a-z]' + areaCode + '(?!\\d)');
+                const corroboratedAreaCode = local.length >= 8 &&
+                    /^[a-z]/.test(left) && /^[a-z]/.test(right) &&
+                    (local.match(/\d+/g) || []).filter(v => v === areaCode).length === 1 &&
+                    (areaRun.test(left) || areaRun.test(right)) &&
+                    (existing === address || proxyLocal.startsWith(local));
+                const hasContactNumbers = (local.match(/\d+/g) || []).some(v =>
+                    contactNumbers.some(n => v.includes(n) &&
+                        !(corroboratedAreaCode && n === areaCode &&
+                          v === areaCode && n !== phone.slice(3,6))));
                 tails.add(right + '@' + domain);
                 const fragments = [left,right].flatMap(v => [compact(v), ...v.split(/[._%+\-]/)]);
                 const labels = /^(?:e-?mail|mail|contact|phone|profile|address|resume|name|mobile|cell|tel|telephone|website|linkedin)$/i;
                 if (labels.test(left) || labels.test(right) || !/[a-z]/.test(local) || local.length > 64 || /^\.|\.$|\.\./.test(local) ||
                     fragments.some(v => contactWords.includes(v)) ||
                     (compact(city).length >= 4 && [left,right,local].some(v => compact(v).includes(compact(city)))) ||
-                    (local.match(/\d+/g) || []).some(v => contactNumbers.some(n => v.includes(n))) ||
+                    hasContactNumbers ||
                     frt7GapHasContactDigits([left,right]) || isObviousOcrEmailDomainIssue(address) || sanitizeEmail(address) !== address) {
                     // An unsafe split is NOT permission to accept its trailing token.
                     rejected = true;
